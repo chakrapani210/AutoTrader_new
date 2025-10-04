@@ -11,6 +11,7 @@ from .market_analysis import (
     attach_market_features,
     gate_by_market,
 )
+from .market_orchestration import attach_market_features_from_provider
 __all__ = [
     'EnhancedModelManager',
     'MLSignalGenerator',
@@ -20,4 +21,5 @@ __all__ = [
     'rolling_symbol_market_corr',
     'attach_market_features',
     'gate_by_market',
+    'attach_market_features_from_provider',
 ]
