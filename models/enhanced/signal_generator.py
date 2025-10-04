@@ -8,6 +8,9 @@ from .manager import EnhancedModelManager
 from .feature_engineering import calculate_live_feature_vector
 
 class MLSignalGenerator(SignalGenerator):
+    """Generates trading signals using trained ML models with enhanced features.
+    Requires an EnhancedModelManager to load models and make predictions.
+    """
     def __init__(self, model_manager: EnhancedModelManager, symbol: str, feature_window: int = 20, confidence_threshold: float = 0.6):
         super().__init__(name=f"ML_{symbol}")
         self.model_manager = model_manager
@@ -56,7 +59,7 @@ class MLSignalGenerator(SignalGenerator):
         return signals
 
     # Simplified, mirrors training order
-    def _calculate_features(self, data: pd.DataFrame) -> Optional[np.ndarray]:
+    def _calculate_features(self, data: pd.DataFrame, feature_flags: Optional[Dict[str, bool]] = None) -> Optional[np.ndarray]:
         # Determine expected feature count from metadata for backward compatibility
         target_len = len(self.metadata.feature_names) if (self.metadata and self.metadata.feature_names) else None
-        return calculate_live_feature_vector(data, target_length=target_len)
+        return calculate_live_feature_vector(data, target_length=target_len, feature_flags=feature_flags)

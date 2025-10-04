@@ -33,6 +33,7 @@ class ModelTrainingService:
         tbm_holding_period: int = 5,
         tbm_take_profit_pct: float = 0.02,
         tbm_stop_loss_pct: float = 0.02,
+        feature_flags: Optional[Dict[str, bool]] = None
     ) -> Dict[str, Any]:
         """Train a model for symbol using triple barrier labels and engineered features."""
         print(f"[MODEL_TRAIN] Training {algorithm} model for {symbol}")
@@ -49,7 +50,8 @@ class ModelTrainingService:
             training_data[symbol],
             holding_period=tbm_holding_period,
             take_profit=tbm_take_profit_pct,
-            stop_loss=tbm_stop_loss_pct
+            stop_loss=tbm_stop_loss_pct,
+            feature_flags=feature_flags
         )
         if len(features) == 0:
             raise ValueError("No features generated (possibly insufficient lookback)")
@@ -102,7 +104,3 @@ class ModelTrainingService:
             'training_samples': len(features),
             'model_type': algorithm
         }
-
-    # Legacy private method retained for backward reference, now delegates
-    def _prepare_training_data(self, data: pd.DataFrame, holding_period: int = 5, take_profit: float = 0.02, stop_loss: float = 0.02):
-        return prepare_training_dataset(data, holding_period, take_profit, stop_loss)

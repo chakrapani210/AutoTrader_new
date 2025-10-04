@@ -125,7 +125,8 @@ BASE_FEATURE_NAMES = [
 
 def calculate_live_feature_vector(
     data: Union[pd.Series, pd.DataFrame],
-    target_length: Optional[int] = None
+    target_length: Optional[int] = None,
+    flags: Optional[Dict[str, bool]] = None
 ) -> Optional[np.ndarray]:
     """Return a single feature vector for the latest point in the provided window.
 
@@ -138,7 +139,7 @@ def calculate_live_feature_vector(
         cfg = _get_core_periods()
         price_series = _resolve_price_series(data)
         current_price = price_series.iloc[-1]
-        flags = get_feature_flags()
+        flags = get_feature_flags() if flags is None else flags
         # Price changes
         if flags.get('price_change'):
             price_change_1d = (price_series.iloc[-1] - price_series.iloc[-2]) / price_series.iloc[-2]
@@ -303,7 +304,8 @@ def prepare_training_dataset(
     data: pd.DataFrame,
     holding_period: int = 5,
     take_profit: float = 0.02,
-    stop_loss: float = 0.02
+    stop_loss: float = 0.02,
+    flags: Optional[Dict[str, bool]] = None
 ) -> Tuple[np.ndarray, np.ndarray, List[str]]:
     """Generate (features, labels, feature_names) using triple barrier labels.
 
@@ -312,7 +314,7 @@ def prepare_training_dataset(
     try:
         price_series = _resolve_price_series(data)
         cfg = _get_core_periods()
-        flags = get_feature_flags()
+        flags = get_feature_flags() if flags is None else flags
         feature_names = [
             'price_change_1d',
             'price_change_5d',
