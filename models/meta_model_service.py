@@ -119,7 +119,7 @@ class MetaModelService:
             return
 
     # ---------- Feature Construction ----------
-    def build_meta_features(self, decisions: pd.DataFrame) -> Tuple[pd.DataFrame, pd.Series, List[str]]:
+    def build_meta_features(self, decisions: pd.DataFrame, feature_cfg: Dict[str, bool]) -> Tuple[pd.DataFrame, pd.Series, List[str]]:
         """Build meta features from a historical decisions DataFrame.
         Expected columns in decisions:
           ['symbol','action','confidence','strength','entry_price','outcome_label','primary_timestamp', ...]
@@ -139,8 +139,47 @@ class MetaModelService:
                 feat['indicator_agreement'] = row.get('indicator_agreement', 0)
             if feature_cfg.get('include_volatility_features', True):
                 feat['recent_volatility'] = row.get('recent_volatility', 0.0)
+            # New: include market drawdown if available
+            if feature_cfg.get('include_market_drawdown', False):
+                feat['drawdown_spy'] = row.get('drawdown_spy', row.get('drawdown_60_spy', 0.0))
+                feat['drawdown_qqq'] = row.get('drawdown_qqq', row.get('drawdown_60_qqq', 0.0))
             if feature_cfg.get('include_market_regime', True):
                 feat['market_regime_score'] = row.get('market_regime_score', 0.0)
+            # New: include market correlation (symbol vs SPY) if available
+            if feature_cfg.get('include_market_correlation', False):
+                # Try to read any symbol_spy_corr_{window} column if present
+                corr_val = None
+                for k, v in row.items():
+                    if isinstance(k, str) and k.startswith('symbol_spy_corr_'):
+                        corr_val = v
+                        break
+                feat['symbol_spy_corr'] = float(corr_val) if corr_val is not None else float(row.get('symbol_spy_corr', 0.0))
+            # Optional: VIX level and changes
+            if feature_cfg.get('include_vix_features', False):
+                feat['vix_level'] = row.get('vix_level', 0.0)
+                # Include any vix_change_* columns found
+                for k, v in row.items():
+                    if isinstance(k, str) and k.startswith('vix_change_'):
+                        try:
+                            feat[k] = float(v)
+                        except Exception:
+                            pass
+            # Optional: credit spread features
+            if feature_cfg.get('include_credit_spread', False):
+                for k, v in row.items():
+                    if isinstance(k, str) and k.startswith('credit_spread_ret_'):
+                        try:
+                            feat[k] = float(v)
+                        except Exception:
+                            pass
+            # Optional: ADV change features
+            if feature_cfg.get('include_adv_change', False):
+                for k, v in row.items():
+                    if isinstance(k, str) and k.startswith('adv_change_'):
+                        try:
+                            feat[k] = float(v)
+                        except Exception:
+                            pass
             if feature_cfg.get('include_time_features', True):
                 ts = row.get('primary_timestamp')
                 if isinstance(ts, str):
