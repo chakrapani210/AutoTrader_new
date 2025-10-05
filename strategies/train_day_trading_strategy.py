@@ -28,7 +28,7 @@ from models.enhanced import (
     attach_market_features_from_provider,
 )
 from models.meta_model_service import MetaModelService
-from data import YFinanceProvider, MarketDataProvider
+from data import YFinanceProvider, MarketDataProvider, PolygonProvider
 
 
 DEFAULT_CONFIG_PATH = os.environ.get("DAY_TRADING_STRATEGY_CONFIG", "day_trading_strategy_config.yaml")
@@ -116,7 +116,50 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
     except Exception:
         pass
 
-    data_provider: MarketDataProvider = YFinanceProvider(interval=interval)
+    # Provider settings (optional)
+    dp_cfg = cfg.get('data_provider', {}) or {}
+    cache_enabled = bool(dp_cfg.get('cache_enabled', True))
+    cache_dir = dp_cfg.get('cache_dir', 'data_cache')
+    auto_adjust = bool(dp_cfg.get('auto_adjust', True))
+    retention_days = dp_cfg.get('retention_days', None)
+    try:
+        retention_days = int(retention_days) if retention_days is not None else None
+    except Exception:
+        retention_days = None
+    prepost = bool(dp_cfg.get('prepost', False))
+    rth_only = bool(dp_cfg.get('rth_only', True))
+    session_tz = str(dp_cfg.get('session_tz', 'US/Eastern'))
+    session_start = str(dp_cfg.get('session_start', '09:30'))
+    session_end = str(dp_cfg.get('session_end', '16:00'))
+
+    dp_type = str(dp_cfg.get('type', 'yfinance')).lower()
+    if dp_type == 'polygon':
+        api_key = dp_cfg.get('api_key') or os.environ.get('POLYGON_API_KEY')
+        data_provider: MarketDataProvider = PolygonProvider(
+            api_key=api_key,
+            interval=interval,
+            cache_enabled=cache_enabled,
+            cache_dir=cache_dir,
+            retention_days=retention_days,
+            adjusted=auto_adjust,
+            rth_only=rth_only,
+            session_tz=session_tz,
+            session_start=session_start,
+            session_end=session_end,
+        )
+    else:
+        data_provider: MarketDataProvider = YFinanceProvider(
+            interval=interval,
+            cache_enabled=cache_enabled,
+            cache_dir=cache_dir,
+            auto_adjust=auto_adjust,
+            retention_days=retention_days,
+            prepost=prepost,
+            rth_only=rth_only,
+            session_tz=session_tz,
+            session_start=session_start,
+            session_end=session_end,
+        )
     manager = EnhancedModelManager(base_path=cfg.get('models_base_path', 'models'))
     trainer = ModelTrainingService(manager, data_provider, default_strategy=strat)
     meta_service = MetaModelService(base_models_dir=cfg.get('models_base_path', 'models'), strategy=strat)
@@ -131,7 +174,33 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
         if sym_df is None or len(sym_df) < 100:
             if interval != '1d':
                 print(f"[FALLBACK] No sufficient intraday data for {symbol}. Retrying with daily interval.")
-                daily_provider: MarketDataProvider = YFinanceProvider(interval='1d')
+                if dp_type == 'polygon':
+                    api_key = dp_cfg.get('api_key') or os.environ.get('POLYGON_API_KEY')
+                    daily_provider: MarketDataProvider = PolygonProvider(
+                        api_key=api_key,
+                        interval='1d',
+                        cache_enabled=cache_enabled,
+                        cache_dir=cache_dir,
+                        retention_days=retention_days,
+                        adjusted=auto_adjust,
+                        rth_only=rth_only,
+                        session_tz=session_tz,
+                        session_start=session_start,
+                        session_end=session_end,
+                    )
+                else:
+                    daily_provider: MarketDataProvider = YFinanceProvider(
+                        interval='1d',
+                        cache_enabled=cache_enabled,
+                        cache_dir=cache_dir,
+                        auto_adjust=auto_adjust,
+                        retention_days=retention_days,
+                        prepost=prepost,
+                        rth_only=rth_only,
+                        session_tz=session_tz,
+                        session_start=session_start,
+                        session_end=session_end,
+                    )
                 market_data = daily_provider.get_market_data(symbols=[symbol], start_date=start_date, end_date=end_date)
                 sym_df = market_data.get(symbol)
                 used_daily = True

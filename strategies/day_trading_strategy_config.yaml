@@ -1,6 +1,6 @@
 strategy: day_trading
 models_base_path: models
-interval: 1d
+interval: 5m
 symbols:
   #- AAPL
   #- MSFT
@@ -74,4 +74,18 @@ market_features:
     LQD: LQD
 
 data_provider:
-  # Your provider-specific config here (e.g., API keys, paths)
+  # Cache & fetch options
+  # type: yfinance | polygon
+  type: polygon
+  # For polygon, supply api_key here or via POLYGON_API_KEY env
+  api_key: NYCC42yuxSt_4fy1BiIm4xW2THpXSR0M
+  cache_enabled: true
+  cache_dir: data_cache
+  auto_adjust: true
+  retention_days: 30
+  # Session controls
+  prepost: false          # include pre/post-market when fetching
+  rth_only: true          # fetch and filter to Regular Trading Hours only
+  session_tz: US/Eastern  # trading session timezone
+  session_start: "09:30"  # session start local time (HH:MM)
+  session_end: "16:00"    # session end local time (HH:MM)

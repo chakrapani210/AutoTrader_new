@@ -1,0 +1,125 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Prewarm CLI quick smoke test",
+			"type": "shell",
+			"command": "python tools/prewarm_cache.py --symbols TSLA --intervals 1d --days 3 --cache-dir data_cache --auto-adjust --retention-days 7",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		},
+		{
+			"label": "Prewarm CLI quick smoke test 2",
+			"type": "shell",
+			"command": "python tools/prewarm_cache.py --symbols TSLA --intervals 1d --days 3 --cache-dir data_cache --auto-adjust --retention-days 7",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		},
+		{
+			"label": "Prewarm CLI quick smoke test 3",
+			"type": "shell",
+			"command": "python tools/prewarm_cache.py --symbols TSLA --intervals 1d --days 3 --cache-dir data_cache --auto-adjust --retention-days 7",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		},
+		{
+			"label": "Prewarm CLI quick smoke test 4",
+			"type": "shell",
+			"command": "python tools/prewarm_cache.py --symbols TSLA --intervals 1d --days 3 --cache-dir data_cache --auto-adjust --retention-days 7",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		},
+		{
+			"label": "Prewarm CLI quick smoke test 5",
+			"type": "shell",
+			"command": "python tools/prewarm_cache.py --symbols TSLA --intervals 1d --days 3 --cache-dir data_cache --auto-adjust --retention-days 7",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		},
+		{
+			"label": "Run quick_test_provider",
+			"type": "shell",
+			"command": "python tools/quick_test_provider.py",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		},
+		{
+			"label": "Prewarm CLI verbose",
+			"type": "shell",
+			"command": "python tools/prewarm_cache.py --symbols TSLA --intervals 1d --days 3 --cache-dir data_cache --auto-adjust --retention-days 7 --verbose",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		},
+		{
+			"label": "Prewarm CLI verbose 2",
+			"type": "shell",
+			"command": "python tools/prewarm_cache.py --symbols TSLA --intervals 1d --days 3 --cache-dir data_cache --auto-adjust --retention-days 7 --verbose",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		},
+		{
+			"label": "Prewarm 5m for 30d",
+			"type": "shell",
+			"command": "python tools/prewarm_cache.py --symbols TSLA --intervals 5m --days 30 --cache-dir data_cache --auto-adjust --retention-days 30 --verbose",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		},
+		{
+			"label": "Prewarm 5m for 30d (retry)",
+			"type": "shell",
+			"command": "python tools/prewarm_cache.py --symbols TSLA --intervals 5m --days 30 --cache-dir data_cache --auto-adjust --retention-days 30 --verbose",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		},
+		{
+			"label": "Prewarm 5m for 30d (retry 2)",
+			"type": "shell",
+			"command": "python tools/prewarm_cache.py --symbols TSLA --intervals 5m --days 30 --cache-dir data_cache --auto-adjust --retention-days 30 --verbose",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		},
+		{
+			"label": "Prewarm 5m period-chunk TSLA 7d",
+			"type": "shell",
+			"command": "python tools/prewarm_cache.py --symbols TSLA --intervals 5m --days 7 --cache-dir data_cache --auto-adjust --retention-days 30 --rth-only --session-tz US/Eastern --session-start 09:30 --session-end 16:00 --verbose",
+			"isBackground": false,
+			"problemMatcher": [
+				"$eslint-stylish"
+			],
+			"group": "test"
+		}
+	]
+}
