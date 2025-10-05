@@ -1,11 +1,33 @@
-"""MLSignalGenerator extracted from monolith for clarity."""
+"""MLSignalGenerator extracted from monolith for clarity.
+
+This class is optional in this repo. It no longer depends on external
+interfaces. A minimal TradingSignal dataclass and base class are defined here
+to keep it self-contained. If your project provides richer interfaces, you
+can wire them in instead.
+"""
 from __future__ import annotations
-from typing import List, Optional
+from dataclasses import dataclass
+from typing import List, Optional, Dict, Any
 import numpy as np
 import pandas as pd
-from src.interfaces.signal_generator import SignalGenerator, TradingSignal
 from .manager import EnhancedModelManager
 from .feature_engineering import calculate_live_feature_vector
+
+@dataclass
+class TradingSignal:
+    symbol: str
+    timestamp: Any
+    signal_type: Any
+    confidence: float
+    strength: float
+    source: str
+    metadata: Dict[str, Any]
+
+
+class SignalGenerator:
+    def __init__(self, name: str):
+        self.name = name
+
 
 class MLSignalGenerator(SignalGenerator):
     """Generates trading signals using trained ML models with enhanced features.
@@ -20,7 +42,8 @@ class MLSignalGenerator(SignalGenerator):
         self.model = None
         self.metadata = None
         try:
-            self.model, self.metadata = self.model_manager.load_model(symbol)
+            # Default to latest version within default strategy if using strategy-aware manager elsewhere
+            self.model, self.metadata = self.model_manager.load_model("default", symbol)  # type: ignore[arg-type]
             print(f"[ML_SIGNAL] Loaded model for {symbol} v{self.metadata.version}")
         except Exception:
             print(f"[ML_SIGNAL] No trained model found for {symbol}")

@@ -36,11 +36,29 @@ from config_manager import (
 
 def _resolve_price_series(data: Union[pd.Series, pd.DataFrame]) -> pd.Series:
     if isinstance(data, pd.DataFrame):
-        if 'Close' in data.columns:
-            return data['Close'].astype(float)
-        # fallback: first column
-        return data.iloc[:, 0].astype(float)
-    return data.astype(float)
+        # Prefer standard yfinance column
+        for cand in ['Close', 'close', 'Adj Close', 'adj_close', 'Price', 'price']:
+            if cand in data.columns:
+                s = data[cand]
+                if isinstance(s, pd.DataFrame):
+                    # squeeze to Series if single column, else take first column
+                    if s.shape[1] >= 1:
+                        s = s.iloc[:, 0]
+                return pd.to_numeric(s, errors='coerce')
+        # Avoid timestamp column; pick the first numeric column
+        for col in data.columns:
+            if col.lower() in ('timestamp', 'date', 'datetime'):
+                continue
+            s = data[col]
+            if isinstance(s, pd.DataFrame):
+                if s.shape[1] >= 1:
+                    s = s.iloc[:, 0]
+            s = pd.to_numeric(s, errors='coerce')
+            if s.notna().sum() >= 3:
+                return s
+        # Fallback to first column coerced
+        return pd.to_numeric(data.iloc[:, 0], errors='coerce')
+    return pd.to_numeric(data, errors='coerce')
 
 
 def _get_core_periods():
@@ -138,6 +156,12 @@ def calculate_live_feature_vector(
             return None
         cfg = _get_core_periods()
         price_series = _resolve_price_series(data)
+        price_series = price_series.astype(float)
+        # Align with data index and drop NaNs that may arise from coercion
+        valid = price_series.notna()
+        if isinstance(data, pd.DataFrame):
+            data = data.loc[valid]
+        price_series = price_series.loc[valid]
         current_price = price_series.iloc[-1]
         flags = get_feature_flags() if flags is None else flags
         # Price changes
@@ -312,7 +336,14 @@ def prepare_training_dataset(
     Mirrors prior implementation from the original monolith.
     """
     try:
+        if not isinstance(data, pd.DataFrame):
+            raise ValueError("prepare_training_dataset expects a DataFrame with OHLCV columns from the provider")
         price_series = _resolve_price_series(data)
+        price_series = pd.to_numeric(price_series, errors='coerce')
+        valid = price_series.notna()
+        price_series = price_series.loc[valid]
+        if isinstance(data, pd.DataFrame):
+            data = data.loc[valid]
         cfg = _get_core_periods()
         flags = get_feature_flags() if flags is None else flags
         feature_names = [
@@ -329,7 +360,7 @@ def prepare_training_dataset(
         ]
         lookback = max(20, cfg['sma_short'], cfg['sma_long'], cfg['boll_period'])
         if len(price_series) < lookback + holding_period + 5:
-            return np.empty((0, len(feature_names))), np.empty((0,)), feature_names
+            raise ValueError(f"Insufficient lookback: have {len(price_series)}, need {lookback + holding_period + 5}")
         returns = price_series.pct_change().fillna(0)
         # Precompute extended feature series (honor feature flags) ----------
         high = data['High'].astype(float) if 'High' in data.columns else None
@@ -383,7 +414,10 @@ def prepare_training_dataset(
             volume_sma_series = volume_series.rolling(cfg['vol_period']).mean()
             direction = np.sign(price_series.diff().fillna(0))
             obv_series = (direction * volume_series).cumsum()
-            obv_window = obv_series.rolling(lookback).apply(lambda x: (x[-1] - x.min()) / (x.max() - x.min()) if (x.max() - x.min()) != 0 else 0.5, raw=False)
+            obv_window = obv_series.rolling(lookback).apply(
+                lambda arr: (arr[-1] - arr.min()) / (arr.max() - arr.min()) if (arr.max() - arr.min()) != 0 else 0.5,
+                raw=True
+            )
         else:
             volume_series = volume_sma_series = obv_series = obv_window = None
         features_list: List[List[float]] = []
@@ -430,10 +464,24 @@ def prepare_training_dataset(
             volatility_10 = price_series.iloc[i - 9:i + 1].std() if (flags.get('volatility') and i >= 9) else 0.0
             if volume_series is not None:
                 vol_current = volume_series.iloc[i]
-                vol_sma_val = volume_sma_series.iloc[i] if volume_sma_series is not None else np.nan
-                volume_sma_ratio = ((vol_current / vol_sma_val) if vol_sma_val and not np.isnan(vol_sma_val) and vol_sma_val != 0 else 1.0) if flags.get('volume_ratio') else 0.0
+                vol_sma_val = float(volume_sma_series.iloc[i]) if volume_sma_series is not None else float('nan')
+                if flags.get('volume_ratio'):
+                    if np.isnan(vol_sma_val) or vol_sma_val == 0:
+                        volume_sma_ratio = 1.0
+                    else:
+                        volume_sma_ratio = float(vol_current) / float(vol_sma_val)
+                else:
+                    volume_sma_ratio = 0.0
                 volume_spike = (1.0 if volume_sma_ratio >= cfg['vol_spike_thr'] else 0.0) if flags.get('volume_spike') else 0.0
-                obv_norm = obv_window.iloc[i] if obv_window is not None and not np.isnan(obv_window.iloc[i]) else 0.5
+                if obv_window is not None:
+                    val = obv_window.iloc[i]
+                    try:
+                        val_f = float(val)
+                        obv_norm = 0.5 if np.isnan(val_f) else val_f
+                    except Exception:
+                        obv_norm = 0.5
+                else:
+                    obv_norm = 0.5
                 if not flags.get('obv'):
                     obv_norm = 0.0
             else:
@@ -476,19 +524,37 @@ def prepare_training_dataset(
             rsi_norm = rsi / 100.0
             window_lookback = price_series.iloc[i - lookback:i + 1]
             price_position_20 = ((entry_price - window_lookback.min()) / (window_lookback.max() - window_lookback.min()) if window_lookback.max() != window_lookback.min() else 0.5) if flags.get('price_position') else 0.0
+            def _scalar(x):
+                try:
+                    arr = np.asarray(x)
+                    if arr.ndim == 0:
+                        return float(arr)
+                    if arr.size == 0:
+                        return float('nan')
+                    return float(arr.reshape(-1)[0])
+                except Exception:
+                    try:
+                        return float(x)
+                    except Exception:
+                        return float('nan')
             feature_vector = [
                 price_change_1d, price_change_5d, sma_short_diff, sma_long_diff, ema_short_diff, ema_long_diff,
                 macd_line_val, macd_signal_val, macd_hist_val, macd_hist_z_val, volatility_10, rsi_norm,
                 price_position_20, boll_pct_b, boll_bandwidth, golden_cross, death_cross,
                 volume_sma_ratio, obv_norm, volume_spike,
-                (atr_norm_series.iloc[i] if not np.isnan(atr_norm_series.iloc[i]) else 0.0),
-                (vwap_diff_series.iloc[i] if not np.isnan(vwap_diff_series.iloc[i]) else 0.0),
-                (skew_series.iloc[i] if not np.isnan(skew_series.iloc[i]) else 0.0),
-                (kurt_series.iloc[i] if not np.isnan(kurt_series.iloc[i]) else 0.0)
+                (lambda v: (v if not np.isnan(v) else 0.0))(_scalar(atr_norm_series.iloc[i])),
+                (lambda v: (v if not np.isnan(v) else 0.0))(_scalar(vwap_diff_series.iloc[i])),
+                (lambda v: (v if not np.isnan(v) else 0.0))(_scalar(skew_series.iloc[i])),
+                (lambda v: (v if not np.isnan(v) else 0.0))(_scalar(kurt_series.iloc[i]))
             ]
             features_list.append(feature_vector)
             labels_list.append(label)
-        return np.array(features_list, dtype=np.float32), np.array(labels_list, dtype=np.int8), feature_names
+        X = np.array(features_list, dtype=np.float32)
+        y = np.array(labels_list, dtype=np.int8)
+        if X.size == 0:
+            raise ValueError("No features after processing; check flags and data alignment")
+        return X, y, feature_names
     except Exception as e:
-        print(f"[FEATURE_TRAIN] Failed to prepare training dataset: {e}")
-        return np.empty((0, len(BASE_FEATURE_NAMES))), np.empty((0,)), BASE_FEATURE_NAMES
+        import traceback
+        print(f"[FEATURE_TRAIN] Failed to prepare training dataset: {e}\n{traceback.format_exc()}")
+        raise

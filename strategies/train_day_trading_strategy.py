@@ -1,0 +1,345 @@
+"""Train day-trading models for symbols configured in short_term_strategy_config.yaml using YFinance.
+
+This script:
+- Loads YAML config for symbols and feature flags/parameters
+- Fetches market data from Yahoo Finance (configurable interval)
+- Enriches decisions with market features (SPY/QQQ/VIX/HYG/LQD/ADV)
+- Trains models and saves them under per-strategy folders
+"""
+from __future__ import annotations
+
+import os
+import sys
+import datetime as dt
+from typing import Dict, Any, Optional
+
+import yaml  # PyYAML
+import pandas as pd
+
+# Ensure project root is on sys.path so we can import sibling packages
+CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
+PROJECT_ROOT = os.path.dirname(CURRENT_DIR)
+if PROJECT_ROOT not in sys.path:
+    sys.path.insert(0, PROJECT_ROOT)
+
+from models.enhanced import (
+    EnhancedModelManager,
+    ModelTrainingService,
+    attach_market_features_from_provider,
+)
+from models.meta_model_service import MetaModelService
+
+
+DEFAULT_CONFIG_PATH = os.environ.get("DAY_TRADING_STRATEGY_CONFIG", "day_trading_strategy_config.yaml")
+DEFAULT_STRATEGY = os.environ.get("TRAINING_STRATEGY", "day_trading")
+
+
+class YFinanceProvider:
+    """Minimal Yahoo Finance data provider with interval support.
+
+    Uses yfinance to fetch OHLCV; returns dict[symbol] -> DataFrame with columns including
+    ['timestamp','open','high','low','close','volume'].
+    """
+    def __init__(self, interval: str = "1d"):
+        self.interval = interval
+        try:
+            import yfinance as yf  # type: ignore
+        except Exception as e:
+            raise ImportError("yfinance is required. Install with: pip install yfinance") from e
+        self.yf = yf
+
+    def get_market_data(self, symbols, start_date: dt.datetime, end_date: dt.datetime):
+        data: Dict[str, pd.DataFrame] = {}
+        for sym in symbols:
+            try:
+                df = self.yf.download(sym, start=start_date, end=end_date, interval=self.interval, progress=False)
+                if df is None or df.empty:
+                    data[sym] = pd.DataFrame()
+                    continue
+                df = df.reset_index()
+                # Normalize timestamp column name ('Datetime' for intraday, 'Date' for daily)
+                ts_col = 'Datetime' if 'Datetime' in df.columns else ('Date' if 'Date' in df.columns else None)
+                if ts_col is None:
+                    data[sym] = pd.DataFrame()
+                    continue
+                # Normalize only timestamp; keep OHLCV column names as yfinance provides (uppercase)
+                df = df.rename(columns={ts_col: 'timestamp'})
+                # Only keep required columns; 'Adj Close' may not exist when auto_adjust=True
+                keep = [c for c in ['timestamp', 'Open', 'High', 'Low', 'Close', 'Volume'] if c in df.columns]
+                data[sym] = df[keep].copy()
+            except Exception:
+                data[sym] = pd.DataFrame()
+        return data
+
+
+def load_yaml_config(path: str) -> Dict[str, Any]:
+    with open(path, 'r') as f:
+        return yaml.safe_load(f) or {}
+
+
+def build_feature_flags(cfg: Dict[str, Any]) -> Dict[str, bool]:
+    flags = cfg.get('feature_flags', {}) or {}
+    return {str(k): bool(v) for k, v in flags.items()}
+
+
+def main(config_path: Optional[str] = None, strategy: Optional[str] = None):
+    train_model(config_path, strategy)
+
+def train_model(config_path: Optional[str] = None, strategy: Optional[str] = None):
+    cfg_path = config_path or DEFAULT_CONFIG_PATH
+    strat = strategy or DEFAULT_STRATEGY
+    cfg = load_yaml_config(cfg_path)
+
+    symbols = cfg.get('symbols', [])
+    if not symbols:
+        raise ValueError("Config must include a non-empty 'symbols' list")
+
+    # Candle interval per strategy (default 1d); examples: 1m,5m,15m,1h,1d,1wk
+    interval = cfg.get('interval', '1m')
+
+    # Training window
+    days = int(cfg.get('training_period_days', 30))
+    end_date = dt.datetime.now()
+    start_date = end_date - dt.timedelta(days=days)
+
+    # Model params
+    algorithm = cfg.get('algorithm', 'LightGBM')
+    test_split = float(cfg.get('test_split', 0.2))
+    tbm = cfg.get('tbm', {}) or {}
+    tbm_holding_period = int(tbm.get('holding_period', 5))
+    tbm_take_profit_pct = float(tbm.get('take_profit_pct', 0.02))
+    tbm_stop_loss_pct = float(tbm.get('stop_loss_pct', 0.02))
+
+    # Market feature params
+    market_params = cfg.get('market_features', {}) or {}
+    ret_windows = tuple(market_params.get('ret_windows', (5, 20, 60)))
+    vol_window = int(market_params.get('vol_window', 20))
+    fast_ma = int(market_params.get('fast_ma', 50))
+    slow_ma = int(market_params.get('slow_ma', 200))
+    drawdown_window = int(market_params.get('drawdown_window', 60))
+    corr_window = int(market_params.get('corr_window', 60))
+    vix_change_windows = tuple(market_params.get('vix_change_windows', (1, 5, 20)))
+    credit_ret_windows = tuple(market_params.get('credit_ret_windows', (5, 20)))
+    adv_change_windows = tuple(market_params.get('adv_change_windows', (5, 20)))
+    adv_value = str(market_params.get('adv_value', 'adv'))
+    adv_rolling_window = int(market_params.get('adv_rolling_window', 20))
+
+    # Optional tickers mapping for market indices
+    tickers_map = None
+    if isinstance(market_params.get('tickers'), dict):
+        # Normalize keys to expected canonical names
+        tm = market_params.get('tickers') or {}
+        tickers_map = {
+            'SPY': tm.get('SPY', tm.get('spy', 'SPY')),
+            'QQQ': tm.get('QQQ', tm.get('qqq', 'QQQ')),
+            'VIX': tm.get('VIX', tm.get('vix', '^VIX')),
+            'HYG': tm.get('HYG', tm.get('hyg', 'HYG')),
+            'LQD': tm.get('LQD', tm.get('lqd', 'LQD')),
+        }
+
+    # Feature flags
+    feature_flags = build_feature_flags(cfg)
+    # Override global config_manager feature flags for this run
+    try:
+        import config_manager as _cfg
+        def _ff():
+            return feature_flags
+        _cfg.get_feature_flags = _ff  # type: ignore[attr-defined]
+    except Exception:
+        pass
+
+    data_provider = YFinanceProvider(interval=interval)
+    manager = EnhancedModelManager(base_path=cfg.get('models_base_path', 'models'))
+    trainer = ModelTrainingService(manager, data_provider, default_strategy=strat)
+    meta_service = MetaModelService(base_models_dir=cfg.get('models_base_path', 'models'), strategy=strat)
+
+    summaries = []
+    for symbol in symbols:
+        print(f"\n[TRAIN] {strat}: {symbol} (interval={interval})")
+        market_data = data_provider.get_market_data(symbols=[symbol], start_date=start_date, end_date=end_date)
+        sym_df = market_data.get(symbol)
+        used_daily = False
+        # Yahoo free intraday often doesn't provide full 30-day 5m history. Fallback to daily if empty.
+        if sym_df is None or len(sym_df) < 100:
+            if interval != '1d':
+                print(f"[FALLBACK] No sufficient intraday data for {symbol}. Retrying with daily interval.")
+                daily_provider = YFinanceProvider(interval='1d')
+                market_data = daily_provider.get_market_data(symbols=[symbol], start_date=start_date, end_date=end_date)
+                sym_df = market_data.get(symbol)
+                used_daily = True
+        if sym_df is None or len(sym_df) < 100:
+            print(f"[SKIP] Insufficient data for {symbol}")
+            continue
+        try:
+            sym_summary = {
+                'symbol': symbol,
+                'used_interval': '1d' if used_daily else interval,
+                'primary': None,
+                'meta': None,
+                'status': 'pending',
+                'error': None,
+            }
+            trainer_for_symbol = ModelTrainingService(manager, daily_provider, default_strategy=strat) if 'used_daily' in locals() and used_daily else trainer
+            result = trainer_for_symbol.train_model(
+                symbol=symbol,
+                algorithm=algorithm,
+                training_period_days=days,
+                test_split=test_split,
+                tbm_holding_period=tbm_holding_period,
+                tbm_take_profit_pct=tbm_take_profit_pct,
+                tbm_stop_loss_pct=tbm_stop_loss_pct,
+                feature_flags=feature_flags,
+                strategy=strat,
+            )
+            print(f"[DONE] {symbol}: saved at {result['model_path']}")
+            sym_summary['primary'] = {
+                'model_path': result.get('model_path'),
+                'train_accuracy': float(result.get('train_accuracy', 0.0)),
+                'test_accuracy': float(result.get('test_accuracy', 0.0)),
+                'feature_count': int(result.get('feature_count', 0)),
+                'training_samples': int(result.get('training_samples', 0)),
+                'model_type': result.get('model_type'),
+            }
+            # Build decisions for meta labeling using trained primary model predictions
+            from models.enhanced.feature_engineering import prepare_training_dataset
+            X, y, _ = prepare_training_dataset(
+                sym_df,
+                holding_period=tbm_holding_period,
+                take_profit=tbm_take_profit_pct,
+                stop_loss=tbm_stop_loss_pct,
+                flags=feature_flags,
+            )
+            if len(X) == 0:
+                print(f"[META] Skipping meta training for {symbol}: no samples")
+                continue
+            # Derive sample timestamps to align with features
+            L = len(sym_df)
+            N = len(X)
+            lookback = (L - 1 - tbm_holding_period) - N
+            idx_start = int(max(0, lookback))
+            sample_ts = pd.to_datetime(sym_df['timestamp']).iloc[idx_start: idx_start + N].reset_index(drop=True)
+            # Load trained primary model for probabilities
+            model, metadata = manager.load_model(strat, symbol)
+            import numpy as np
+            try:
+                proba = model.predict_proba(X)[:, 1]
+            except Exception:
+                # Fallback: use predictions as pseudo-confidence
+                preds_raw = model.predict(X)
+                proba = preds_raw.astype(float)
+            preds = (proba >= 0.5).astype(int)
+            # Build decisions rows for predicted positives
+            # Accommodate provider column casing and potential 2D structures
+            def _extract_close(df: pd.DataFrame) -> pd.Series:
+                candidates = []
+                for name in ['close', 'Close', 'Adj Close']:
+                    if name in df.columns:
+                        candidates.append(name)
+                if not candidates:
+                    candidates = [c for c in df.columns if str(c).lower() not in ('timestamp','date','datetime')]
+                if not candidates:
+                    return pd.Series(dtype=float)
+                s = df[candidates[0]]
+                # If s is a DataFrame (e.g., multiindex), reduce to first column
+                if isinstance(s, pd.DataFrame):
+                    s = s.iloc[:, 0]
+                # Convert to 1D vector
+                import numpy as _np
+                arr = _np.asarray(s)
+                if arr.ndim > 1:
+                    arr = arr.reshape(-1)
+                return pd.Series(arr)
+            close_series = _extract_close(sym_df).reset_index(drop=True)
+            # Align entry prices to same indices as sample_ts slice
+            entry_prices = close_series.iloc[idx_start: idx_start + N].reset_index(drop=True)
+            records = []
+            for i in range(N):
+                if preds[i] != 1:
+                    continue
+                records.append({
+                    'symbol': symbol,
+                    'action': 'BUY',
+                    'confidence': float(proba[i]),
+                    'strength': float(proba[i]),
+                    'entry_price': float(entry_prices.iloc[i]) if not pd.isna(entry_prices.iloc[i]) else None,
+                    'outcome_label': int(y[i]),
+                    'primary_timestamp': sample_ts.iloc[i],
+                })
+            if not records:
+                print(f"[META] No positive predictions to train meta model for {symbol}")
+                sym_summary['status'] = 'trained'
+                summaries.append(sym_summary)
+                continue
+            decisions = pd.DataFrame.from_records(records)
+            # Enrich with market context (market_orchestration now normalizes Close->close)
+            decisions = attach_market_features_from_provider(
+                decisions=decisions,
+                data_provider=data_provider,
+                symbol=symbol,
+                start_date=start_date,
+                end_date=end_date,
+                tickers=tickers_map,
+                ret_windows=ret_windows,
+                vol_window=vol_window,
+                fast_ma=fast_ma,
+                slow_ma=slow_ma,
+                drawdown_window=drawdown_window,
+                corr_window=corr_window,
+                vix_change_windows=vix_change_windows,
+                credit_ret_windows=credit_ret_windows,
+                adv_change_windows=adv_change_windows,
+                adv_value=adv_value,
+                adv_rolling_window=adv_rolling_window,
+            )
+            meta_result = meta_service.train(symbol, decisions)
+            if meta_result:
+                print(f"[META] Trained meta model for {symbol}: F1={meta_result.performance.get('f1', 0):.3f}, samples={meta_result.samples}")
+                meta_path = os.path.join(meta_service.meta_dir, symbol, 'meta_model.pkl')
+                sym_summary['meta'] = {
+                    'samples': int(meta_result.samples),
+                    'mode': meta_result.mode,
+                    'features': list(meta_result.features),
+                    'performance': dict(meta_result.performance),
+                    'model_path': meta_path,
+                }
+            sym_summary['status'] = 'trained'
+            summaries.append(sym_summary)
+        except Exception as e:
+            import traceback
+            print(f"[ERROR] Training failed for {symbol}: {e}\n{traceback.format_exc()}")
+            summaries.append({
+                'symbol': symbol,
+                'used_interval': '1d' if used_daily else interval,
+                'primary': None,
+                'meta': None,
+                'status': 'error',
+                'error': str(e),
+            })
+
+    # Print end-of-run summary
+    if summaries:
+        print("\n================= TRAINING SUMMARY =================")
+        for s in summaries:
+            print(f"- {s['symbol']} (interval={s.get('used_interval')}) -> {s['status']}")
+            if s['status'] == 'error':
+                print(f"  ERROR: {s.get('error')}")
+                continue
+            p = s.get('primary') or {}
+            if p:
+                print(f"  Primary: train_acc={p.get('train_accuracy', 0):.3f}, test_acc={p.get('test_accuracy', 0):.3f}, features={p.get('feature_count', 0)}, samples={p.get('training_samples', 0)}")
+                if p.get('model_path'):
+                    print(f"           model_path={p.get('model_path')}")
+            m = s.get('meta') or {}
+            if m:
+                perf = m.get('performance', {})
+                print(f"  Meta:    f1={float(perf.get('f1', 0)):.3f}, precision={float(perf.get('precision', 0)):.3f}, recall={float(perf.get('recall', 0)):.3f}, samples={m.get('samples', 0)}, mode={m.get('mode')}")
+                if m.get('model_path'):
+                    print(f"           model_path={m.get('model_path')}")
+            else:
+                print("  Meta:    not trained")
+
+
+if __name__ == "__main__":
+    path = sys.argv[1] if len(sys.argv) > 1 else None
+    strat = sys.argv[2] if len(sys.argv) > 2 else None
+    main(config_path=path, strategy=strat)

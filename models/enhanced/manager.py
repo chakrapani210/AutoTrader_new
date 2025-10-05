@@ -25,11 +25,54 @@ try:
 except Exception:
     XGBOOST_AVAILABLE = False
 
-from src.interfaces.model_manager import ModelMetadata, ModelStatus, PredictionResult
+from dataclasses import dataclass
+
+
+class ModelStatus:
+    TRAINED = "TRAINED"
+
+
+@dataclass
+class ModelMetadata:
+    symbol: str
+    version: str
+    created_at: dt.datetime
+    model_type: str
+    performance_metrics: Dict[str, Any]
+    feature_names: List[str]
+    training_period: Tuple[dt.datetime, dt.datetime]
+    config_snapshot: Dict[str, Any]
+    file_path: str
+    status: str = ModelStatus.TRAINED
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            'symbol': self.symbol,
+            'version': self.version,
+            'created_at': self.created_at.isoformat(),
+            'model_type': self.model_type,
+            'performance_metrics': self.performance_metrics,
+            'feature_names': self.feature_names,
+            'training_period': (self.training_period[0].isoformat(), self.training_period[1].isoformat()),
+            'config_snapshot': self.config_snapshot,
+            'file_path': self.file_path,
+            'status': self.status,
+        }
+
+
+@dataclass
+class PredictionResult:
+    predictions: Any
+    confidence: float
+    confidence_scores: List[float]
+    model_version: str
+    feature_importance: Optional[Dict[str, Any]]
+    prediction_metadata: Dict[str, Any]
 
 class EnhancedModelManager:
     def __init__(self, base_path: str = "models"):
         self.base_path = base_path
+        # Default (legacy) directories; strategy-specific directories will be used in save/load
         self.models_dir = os.path.join(base_path, "models")
         self.metadata_dir = os.path.join(base_path, "metadata")
         os.makedirs(self.models_dir, exist_ok=True)
@@ -37,39 +80,52 @@ class EnhancedModelManager:
         self._model_cache: Dict[str, BaseEstimator] = {}
         self._metadata_cache: Dict[str, ModelMetadata] = {}
 
+    def _strategy_dirs(self, strategy: str) -> Tuple[str, str]:
+        """Return (models_dir, metadata_dir) for a given strategy; ensure they exist."""
+        strat_base = os.path.join(self.base_path, strategy)
+        models_dir = os.path.join(strat_base, "models")
+        metadata_dir = os.path.join(strat_base, "metadata")
+        os.makedirs(models_dir, exist_ok=True)
+        os.makedirs(metadata_dir, exist_ok=True)
+        return models_dir, metadata_dir
+
     # Persistence -------------------------------------------------
-    def save_model(self, symbol: str, model: BaseEstimator, metadata: ModelMetadata) -> str:
-        version = metadata.version if metadata.version and metadata.version != "1" else str(self._get_next_version(symbol))
+    def save_model(self, strategy: str, symbol: str, model: BaseEstimator, metadata: ModelMetadata) -> str:
+        """Save model and metadata to disk under the specified strategy and symbol, returns the model file path."""
+        models_dir, metadata_dir = self._strategy_dirs(strategy)
+        version = metadata.version if metadata.version and metadata.version != "1" else str(self._get_next_version(strategy, symbol))
         metadata.version = version
-        cache_key = f"{symbol}_v{version}"
+
+        cache_key = f"{strategy}:{symbol}_v{version}"
         model_filename = f"{symbol}_v{version}.pkl"
-        model_path = os.path.join(self.models_dir, model_filename)
+        model_path = os.path.join(models_dir, model_filename)
         with open(model_path, 'wb') as f:
             pickle.dump(model, f)
         metadata.file_path = model_path
-        metadata_path = os.path.join(self.metadata_dir, f"{symbol}_v{version}_metadata.json")
+        metadata_path = os.path.join(metadata_dir, f"{symbol}_v{version}_metadata.json")
         with open(metadata_path, 'w') as f:
             json.dump(metadata.to_dict(), f, default=str)
         self._model_cache[cache_key] = model
         self._metadata_cache[cache_key] = metadata
-        print(f"[MODEL_SAVE] Saved model {symbol} v{version}")
+        print(f"[MODEL_SAVE] [{strategy}] Saved model {symbol} v{version}")
         return model_path
 
-    def load_model(self, symbol: str, version: Optional[str] = None) -> Tuple[BaseEstimator, ModelMetadata]:
+    def load_model(self, strategy: str, symbol: str, version: Optional[str] = None) -> Tuple[BaseEstimator, ModelMetadata]:
+        models_dir, metadata_dir = self._strategy_dirs(strategy)
         if version is None:
-            version = self._get_latest_version(symbol)
-        cache_key = f"{symbol}_v{version}"
+            version = self._get_latest_version(strategy, symbol)
+        cache_key = f"{strategy}:{symbol}_v{version}"
         if cache_key in self._model_cache:
             return self._model_cache[cache_key], self._metadata_cache[cache_key]
-        model_files = [f for f in os.listdir(self.models_dir) if f.startswith(f"{symbol}_v{version}") and f.endswith('.pkl')]
+        model_files = [f for f in os.listdir(models_dir) if f.startswith(f"{symbol}_v{version}") and f.endswith('.pkl')]
         if not model_files:
             raise FileNotFoundError(f"No model found for {symbol} version {version}")
-        model_path = os.path.join(self.models_dir, model_files[0])
+        model_path = os.path.join(models_dir, model_files[0])
         with open(model_path, 'rb') as f:
             model = pickle.load(f)
-        meta_files = [f for f in os.listdir(self.metadata_dir) if f.startswith(f"{symbol}_v{version}") and f.endswith('_metadata.json')]
+        meta_files = [f for f in os.listdir(metadata_dir) if f.startswith(f"{symbol}_v{version}") and f.endswith('_metadata.json')]
         if meta_files:
-            with open(os.path.join(self.metadata_dir, meta_files[0]), 'r') as f:
+            with open(os.path.join(metadata_dir, meta_files[0]), 'r') as f:
                 meta_dict = json.load(f)
             metadata = ModelMetadata(
                 symbol=meta_dict['symbol'],
@@ -101,8 +157,9 @@ class EnhancedModelManager:
         return model, metadata
 
     # Version helpers --------------------------------------------
-    def _get_next_version(self, symbol: str) -> int:
-        existing = [f for f in os.listdir(self.metadata_dir) if f.startswith(f"{symbol}_v")]
+    def _get_next_version(self, strategy: str, symbol: str) -> int:
+        _, metadata_dir = self._strategy_dirs(strategy)
+        existing = [f for f in os.listdir(metadata_dir) if f.startswith(f"{symbol}_v")]
         versions = []
         for f in existing:
             try:
@@ -112,8 +169,9 @@ class EnhancedModelManager:
                 continue
         return max(versions) + 1 if versions else 1
 
-    def _get_latest_version(self, symbol: str) -> str:
-        existing = [f for f in os.listdir(self.metadata_dir) if f.startswith(f"{symbol}_v")]
+    def _get_latest_version(self, strategy: str, symbol: str) -> str:
+        _, metadata_dir = self._strategy_dirs(strategy)
+        existing = [f for f in os.listdir(metadata_dir) if f.startswith(f"{symbol}_v")]
         versions = []
         for f in existing:
             try:

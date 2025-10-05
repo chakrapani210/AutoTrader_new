@@ -15,7 +15,21 @@ from .market_analysis import attach_market_features
 def _as_prices_df(df: pd.DataFrame) -> Optional[pd.DataFrame]:
     if df is None or df.empty:
         return None
-    cols = [c.lower() for c in df.columns]
+    # Flatten potential MultiIndex or tuple-based columns
+    if isinstance(df.columns, pd.MultiIndex) or any(isinstance(c, tuple) for c in df.columns):
+        try:
+            new_cols = []
+            for c in df.columns:
+                if isinstance(c, tuple):
+                    # Prefer the first non-empty part
+                    new_cols.append(next((str(p) for p in c if p not in (None, '', ' ')), str(c)))
+                else:
+                    new_cols.append(str(c))
+            df = df.copy()
+            df.columns = new_cols
+        except Exception:
+            df = df.copy()
+            df.columns = [str(c) for c in df.columns]
     # Normalize column name case
     rename = {}
     if 'timestamp' not in df.columns:
@@ -26,7 +40,7 @@ def _as_prices_df(df: pd.DataFrame) -> Optional[pd.DataFrame]:
                 break
     if 'close' not in df.columns:
         # Try alternative price column names
-        for cand in ['adj_close', 'adjclose', 'close_price', 'price']:
+        for cand in ['Close', 'Adj Close', 'adj_close', 'adjclose', 'close_price', 'price']:
             if cand in df.columns:
                 rename[cand] = 'close'
                 break
@@ -37,11 +51,7 @@ def _as_prices_df(df: pd.DataFrame) -> Optional[pd.DataFrame]:
     return out.sort_values('timestamp').dropna()
 
 
-def _has_col(df: Optional[pd.DataFrame], col: string) -> bool:  # type: ignore[name-defined]
-    try:
-        return df is not None and col in df.columns
-    except Exception:
-        return False
+# Removed unused helper with incorrect type annotation
 
 
 def _build_adv_df(symbol_df: Optional[pd.DataFrame], *, adv_rolling_window: int, adv_value: str) -> Optional[pd.DataFrame]:
@@ -50,11 +60,17 @@ def _build_adv_df(symbol_df: Optional[pd.DataFrame], *, adv_rolling_window: int,
     if adv_value == 'volume':
         if 'volume' in symbol_df.columns:
             return symbol_df.loc[:, ['timestamp', 'volume']].copy()
+        if 'Volume' in symbol_df.columns:
+            sdf = symbol_df.rename(columns={'Volume': 'volume'})
+            return sdf.loc[:, ['timestamp', 'volume']].copy()
         return None
     # Compute ADV from volume
-    if 'volume' not in symbol_df.columns:
+    if 'volume' not in symbol_df.columns and 'Volume' not in symbol_df.columns:
         return None
-    a = symbol_df.loc[:, ['timestamp', 'volume']].copy().sort_values('timestamp')
+    if 'volume' in symbol_df.columns:
+        a = symbol_df.loc[:, ['timestamp', 'volume']].copy().sort_values('timestamp')
+    else:
+        a = symbol_df.rename(columns={'Volume': 'volume'}).loc[:, ['timestamp', 'volume']].copy().sort_values('timestamp')
     a['adv'] = a['volume'].rolling(adv_rolling_window, min_periods=max(1, adv_rolling_window // 2)).mean()
     return a.loc[:, ['timestamp', 'adv']]
 
@@ -91,7 +107,7 @@ def attach_market_features_from_provider(
         tickers = {
             'SPY': 'SPY',
             'QQQ': 'QQQ',
-            'VIX': 'VIX',
+            'VIX': '^VIX',
             'HYG': 'HYG',
             'LQD': 'LQD',
         }

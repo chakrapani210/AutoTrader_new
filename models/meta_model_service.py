@@ -41,9 +41,14 @@ class MetaModelMetadata:
     performance: Dict[str, float]
 
 class MetaModelService:
-    def __init__(self, base_models_dir: str = "models"):
+    def __init__(self, base_models_dir: str = "models", strategy: Optional[str] = None):
         self.base_dir = base_models_dir
-        self.meta_dir = os.path.join(base_models_dir, get_meta_model_subdir())
+        self.strategy = strategy
+        # Place meta models under models/<strategy>/meta_models if strategy provided; fallback to legacy path otherwise
+        if strategy:
+            self.meta_dir = os.path.join(base_models_dir, strategy, get_meta_model_subdir())
+        else:
+            self.meta_dir = os.path.join(base_models_dir, get_meta_model_subdir())
         os.makedirs(self.meta_dir, exist_ok=True)
         self._models: Dict[str, BaseEstimator] = {}
         self._meta: Dict[str, MetaModelMetadata] = {}
@@ -119,13 +124,14 @@ class MetaModelService:
             return
 
     # ---------- Feature Construction ----------
-    def build_meta_features(self, decisions: pd.DataFrame, feature_cfg: Dict[str, bool]) -> Tuple[pd.DataFrame, pd.Series, List[str]]:
+    def build_meta_features(self, decisions: pd.DataFrame, feature_cfg: Optional[Dict[str, bool]] = None) -> Tuple[pd.DataFrame, pd.Series, List[str]]:
         """Build meta features from a historical decisions DataFrame.
         Expected columns in decisions:
           ['symbol','action','confidence','strength','entry_price','outcome_label','primary_timestamp', ...]
         outcome_label is 1 for profitable, 0 for not (derived from TBM events).
         """
-        feature_cfg = get_meta_feature_config()
+        if feature_cfg is None:
+            feature_cfg = get_meta_feature_config()
         rows = []
         for _, row in decisions.iterrows():
             if row.get('action') not in ('BUY','SELL'):

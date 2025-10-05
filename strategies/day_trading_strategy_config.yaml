@@ -1,0 +1,77 @@
+strategy: day_trading
+models_base_path: models
+interval: 1d
+symbols:
+  #- AAPL
+  #- MSFT
+  #- GOOGL
+  #- AMZN
+  - TSLA
+  #- META
+  #- NVDA
+  #- JPM
+  #- V
+  #- UNH
+  #- SOXL
+  - UCO
+  - SCO
+  #- TQQQ
+  #- SQQQ
+
+algorithm: LightGBM
+training_period_days: 365
+test_split: 0.2
+
+tbm:
+  holding_period: 5
+  take_profit_pct: 0.02
+  stop_loss_pct: 0.02
+
+feature_flags:
+  include_market_regime: true
+  include_volatility_features: true
+  include_market_drawdown: true
+  include_market_correlation: true
+  include_vix_features: true
+  include_credit_spread: true
+  include_adv_change: true
+  # Feature engineering flags (used by primary model training and live features)
+  price_change: true
+  sma: true
+  ema: true
+  macd: true
+  bollinger: true
+  crosses: true
+  volatility: true
+  volume_ratio: true
+  volume_spike: true
+  obv: true
+  rsi: true
+  price_position: true
+  atr: true
+  vwap: true
+  return_skew: true
+  return_kurtosis: true
+
+market_features:
+  ret_windows: [5, 20, 60]
+  vol_window: 20
+  fast_ma: 50
+  slow_ma: 200
+  drawdown_window: 60
+  corr_window: 60
+  vix_change_windows: [1, 5, 20]
+  credit_ret_windows: [5, 20]
+  adv_change_windows: [5, 20]
+  adv_value: adv           # or 'volume'
+  adv_rolling_window: 20
+  # Optional: override default index tickers for your provider
+  tickers:
+    SPY: SPY
+    QQQ: QQQ
+    VIX: ^VIX
+    HYG: HYG
+    LQD: LQD
+
+data_provider:
+  # Your provider-specific config here (e.g., API keys, paths)

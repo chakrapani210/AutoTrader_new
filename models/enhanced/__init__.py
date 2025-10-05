@@ -2,7 +2,6 @@
 Exports primary classes for convenience.
 """
 from .manager import EnhancedModelManager
-from .signal_generator import MLSignalGenerator
 from .training_service import ModelTrainingService
 from .market_analysis import (
     market_features_from_index,
@@ -14,7 +13,6 @@ from .market_analysis import (
 from .market_orchestration import attach_market_features_from_provider
 __all__ = [
     'EnhancedModelManager',
-    'MLSignalGenerator',
     'ModelTrainingService',
     'market_features_from_index',
     'build_market_regime',
