@@ -19,7 +19,7 @@ symbols:
   #- SQQQ
 
 algorithm: LightGBM
-training_period_days: 365
+training_period_days: 120
 test_split: 0.2
 
 tbm:
@@ -76,7 +76,7 @@ market_features:
 data_provider:
   # Cache & fetch options
   # type: yfinance | polygon
-  type: polygon
+  type: yfinance
   # For polygon, supply api_key here or via POLYGON_API_KEY env
   api_key: NYCC42yuxSt_4fy1BiIm4xW2THpXSR0M
   cache_enabled: true

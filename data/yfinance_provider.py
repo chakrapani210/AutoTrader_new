@@ -19,7 +19,7 @@ class YFinanceProvider(MarketDataProvider):
     ['timestamp','Open','High','Low','Close','Volume'].
     """
 
-    def __init__(self, interval: str = "1d", *, cache_enabled: bool = True, cache_dir: Optional[str] = None, auto_adjust: bool = True, retention_days: Optional[int] = None, prepost: bool = False, rth_only: bool = True, session_tz: str = "US/Eastern", session_start: str = "09:30", session_end: str = "16:00", verbose: bool = False):
+    def __init__(self, interval: str = "1d", *, cache_enabled: bool = True, cache_dir: Optional[str] = None, auto_adjust: bool = True, retention_days: Optional[int] = None, prepost: bool = False, rth_only: bool = True, session_tz: str = "US/Eastern", session_start: str = "09:30", session_end: str = "16:00", verbose: bool = False, cache_only: bool = False):
         self.interval = interval
         self.cache_enabled = cache_enabled
         self.auto_adjust = auto_adjust
@@ -30,6 +30,7 @@ class YFinanceProvider(MarketDataProvider):
         self.session_start = session_start
         self.session_end = session_end
         self.verbose = verbose
+        self.cache_only = cache_only
         # Default cache directory under project
         base_cache_dir = cache_dir or os.path.join("data_cache")
         # Provider-agnostic cache adapter; source namespace 'yfinance'
@@ -64,7 +65,7 @@ class YFinanceProvider(MarketDataProvider):
             # Fetch missing (with chunking for intraday intervals)
             new_df = pd.DataFrame()
             try:
-                if fetch_start < end_date:
+                if not self.cache_only and fetch_start < end_date:
                     if self._is_intraday():
                         if self.rth_only:
                             # Use period-based chunks for better coverage, then filter to session

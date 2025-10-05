@@ -22,6 +22,16 @@ PROJECT_ROOT = os.path.dirname(CURRENT_DIR)
 if PROJECT_ROOT not in sys.path:
     sys.path.insert(0, PROJECT_ROOT)
 
+# Import logging setup after sys.path includes project root
+try:
+    from src.logging_setup import setup_logging
+except Exception:
+    # Minimal fallback logger if logging_setup is unavailable
+    import logging
+    def setup_logging():
+        logging.basicConfig(level=logging.INFO, format='[%(levelname)s] %(asctime)s %(name)s: %(message)s')
+        return logging.getLogger('autotrader')
+
 from models.enhanced import (
     EnhancedModelManager,
     ModelTrainingService,
@@ -54,12 +64,14 @@ def main(config_path: Optional[str] = None, strategy: Optional[str] = None):
     train_model(config_path, strategy)
 
 def train_model(config_path: Optional[str] = None, strategy: Optional[str] = None):
+    log = setup_logging()
     cfg_path = config_path or DEFAULT_CONFIG_PATH
     strat = strategy or DEFAULT_STRATEGY
     cfg = load_yaml_config(cfg_path)
 
     symbols = cfg.get('symbols', [])
     if not symbols:
+        log.error("Config must include a non-empty 'symbols' list")
         raise ValueError("Config must include a non-empty 'symbols' list")
 
     # Candle interval per strategy (default 1d); examples: 1m,5m,15m,1h,1d,1wk
@@ -114,7 +126,7 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
             return feature_flags
         _cfg.get_feature_flags = _ff  # type: ignore[attr-defined]
     except Exception:
-        pass
+        log.debug("config_manager not available; skipping global feature flag override")
 
     # Provider settings (optional)
     dp_cfg = cfg.get('data_provider', {}) or {}
@@ -133,6 +145,7 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
     session_end = str(dp_cfg.get('session_end', '16:00'))
 
     dp_type = str(dp_cfg.get('type', 'yfinance')).lower()
+    log.info(f"Building data provider type={dp_type} interval={interval} cache_dir={cache_dir}")
     if dp_type == 'polygon':
         api_key = dp_cfg.get('api_key') or os.environ.get('POLYGON_API_KEY')
         data_provider: MarketDataProvider = PolygonProvider(
@@ -163,17 +176,18 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
     manager = EnhancedModelManager(base_path=cfg.get('models_base_path', 'models'))
     trainer = ModelTrainingService(manager, data_provider, default_strategy=strat)
     meta_service = MetaModelService(base_models_dir=cfg.get('models_base_path', 'models'), strategy=strat)
+    log.info(f"Training {strat} for {len(symbols)} symbols: {symbols}")
 
     summaries = []
     for symbol in symbols:
-        print(f"\n[TRAIN] {strat}: {symbol} (interval={interval})")
+        log.info(f"[TRAIN] {strat}: {symbol} (interval={interval})")
         market_data = data_provider.get_market_data(symbols=[symbol], start_date=start_date, end_date=end_date)
         sym_df = market_data.get(symbol)
         used_daily = False
         # Yahoo free intraday often doesn't provide full 30-day 5m history. Fallback to daily if empty.
         if sym_df is None or len(sym_df) < 100:
             if interval != '1d':
-                print(f"[FALLBACK] No sufficient intraday data for {symbol}. Retrying with daily interval.")
+                log.warning(f"[FALLBACK] Insufficient intraday data for {symbol}. Retrying with daily interval.")
                 if dp_type == 'polygon':
                     api_key = dp_cfg.get('api_key') or os.environ.get('POLYGON_API_KEY')
                     daily_provider: MarketDataProvider = PolygonProvider(
@@ -205,7 +219,7 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
                 sym_df = market_data.get(symbol)
                 used_daily = True
         if sym_df is None or len(sym_df) < 100:
-            print(f"[SKIP] Insufficient data for {symbol}")
+            log.warning(f"[SKIP] Insufficient data for {symbol}")
             continue
         try:
             sym_summary = {
@@ -228,7 +242,7 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
                 feature_flags=feature_flags,
                 strategy=strat,
             )
-            print(f"[DONE] {symbol}: saved at {result['model_path']}")
+            log.info(f"[DONE] {symbol}: saved at {result['model_path']}")
             sym_summary['primary'] = {
                 'model_path': result.get('model_path'),
                 'train_accuracy': float(result.get('train_accuracy', 0.0)),
@@ -247,7 +261,7 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
                 flags=feature_flags,
             )
             if len(X) == 0:
-                print(f"[META] Skipping meta training for {symbol}: no samples")
+                log.info(f"[META] Skipping meta training for {symbol}: no samples")
                 continue
             # Derive sample timestamps to align with features
             L = len(sym_df)
@@ -264,7 +278,19 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
                 # Fallback: use predictions as pseudo-confidence
                 preds_raw = model.predict(X)
                 proba = preds_raw.astype(float)
+            import numpy as _np
             preds = (proba >= 0.5).astype(int)
+            # If no positive predictions, fallback to top-confidence selection for meta
+            if preds.sum() == 0:
+                log.info(f"[META] No positives at p>=0.5 for {symbol}; selecting top-confidence samples for meta.")
+                min_meta = max(20, int(0.05 * len(proba)))  # at least 5% or 20
+                min_meta = min(min_meta, 500)  # cap
+                # pick top-k by probability
+                order = _np.argsort(proba)[::-1]
+                choose = order[:min_meta]
+                mask = _np.zeros_like(proba, dtype=bool)
+                mask[choose] = True
+                preds = mask.astype(int)
             # Build decisions rows for predicted positives
             # Accommodate provider column casing and potential 2D structures
             def _extract_close(df: pd.DataFrame) -> pd.Series:
@@ -303,15 +329,30 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
                     'primary_timestamp': sample_ts.iloc[i],
                 })
             if not records:
-                print(f"[META] No positive predictions to train meta model for {symbol}")
+                log.info(f"[META] No positive predictions to train meta model for {symbol}")
                 sym_summary['status'] = 'trained'
                 summaries.append(sym_summary)
                 continue
             decisions = pd.DataFrame.from_records(records)
             # Enrich with market context (market_orchestration now normalizes Close->close)
+            # Use a cache-only provider for market features to avoid network calls during training
+            cache_only_provider = YFinanceProvider(
+                interval=interval,
+                cache_enabled=True,
+                cache_dir=cache_dir,
+                auto_adjust=auto_adjust,
+                retention_days=retention_days,
+                prepost=prepost,
+                rth_only=rth_only,
+                session_tz=session_tz,
+                session_start=session_start,
+                session_end=session_end,
+                verbose=False,
+                cache_only=True,
+            ) if dp_type != 'polygon' else data_provider
             decisions = attach_market_features_from_provider(
                 decisions=decisions,
-                data_provider=data_provider,
+                data_provider=cache_only_provider,
                 symbol=symbol,
                 start_date=start_date,
                 end_date=end_date,
@@ -330,7 +371,7 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
             )
             meta_result = meta_service.train(symbol, decisions)
             if meta_result:
-                print(f"[META] Trained meta model for {symbol}: F1={meta_result.performance.get('f1', 0):.3f}, samples={meta_result.samples}")
+                log.info(f"[META] Trained meta model for {symbol}: F1={meta_result.performance.get('f1', 0):.3f}, samples={meta_result.samples}")
                 meta_path = os.path.join(meta_service.meta_dir, symbol, 'meta_model.pkl')
                 sym_summary['meta'] = {
                     'samples': int(meta_result.samples),
@@ -343,7 +384,7 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
             summaries.append(sym_summary)
         except Exception as e:
             import traceback
-            print(f"[ERROR] Training failed for {symbol}: {e}\n{traceback.format_exc()}")
+            log.exception(f"[ERROR] Training failed for {symbol}: {e}")
             summaries.append({
                 'symbol': symbol,
                 'used_interval': '1d' if used_daily else interval,
@@ -355,25 +396,25 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
 
     # Print end-of-run summary
     if summaries:
-        print("\n================= TRAINING SUMMARY =================")
+        log.info("================= TRAINING SUMMARY =================")
         for s in summaries:
-            print(f"- {s['symbol']} (interval={s.get('used_interval')}) -> {s['status']}")
+            log.info(f"- {s['symbol']} (interval={s.get('used_interval')}) -> {s['status']}")
             if s['status'] == 'error':
-                print(f"  ERROR: {s.get('error')}")
+                log.error(f"  ERROR: {s.get('error')}")
                 continue
             p = s.get('primary') or {}
             if p:
-                print(f"  Primary: train_acc={p.get('train_accuracy', 0):.3f}, test_acc={p.get('test_accuracy', 0):.3f}, features={p.get('feature_count', 0)}, samples={p.get('training_samples', 0)}")
+                log.info(f"  Primary: train_acc={p.get('train_accuracy', 0):.3f}, test_acc={p.get('test_accuracy', 0):.3f}, features={p.get('feature_count', 0)}, samples={p.get('training_samples', 0)}")
                 if p.get('model_path'):
-                    print(f"           model_path={p.get('model_path')}")
+                    log.info(f"           model_path={p.get('model_path')}")
             m = s.get('meta') or {}
             if m:
                 perf = m.get('performance', {})
-                print(f"  Meta:    f1={float(perf.get('f1', 0)):.3f}, precision={float(perf.get('precision', 0)):.3f}, recall={float(perf.get('recall', 0)):.3f}, samples={m.get('samples', 0)}, mode={m.get('mode')}")
+                log.info(f"  Meta:    f1={float(perf.get('f1', 0)):.3f}, precision={float(perf.get('precision', 0)):.3f}, recall={float(perf.get('recall', 0)):.3f}, samples={m.get('samples', 0)}, mode={m.get('mode')}")
                 if m.get('model_path'):
-                    print(f"           model_path={m.get('model_path')}")
+                    log.info(f"           model_path={m.get('model_path')}")
             else:
-                print("  Meta:    not trained")
+                log.info("  Meta:    not trained")
 
 
 if __name__ == "__main__":
