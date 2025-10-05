@@ -463,13 +463,21 @@ def prepare_training_dataset(
             macd_hist_z_val = (macd_hist_z_series.iloc[i] if flags.get('macd') and not np.isnan(macd_hist_z_series.iloc[i]) else 0.0)
             volatility_10 = price_series.iloc[i - 9:i + 1].std() if (flags.get('volatility') and i >= 9) else 0.0
             if volume_series is not None:
-                vol_current = volume_series.iloc[i]
-                vol_sma_val = float(volume_sma_series.iloc[i]) if volume_sma_series is not None else float('nan')
+                # Extract robust scalars for current volume and its SMA
+                vc_raw = volume_series.iloc[i]
+                vc_arr = np.asarray(vc_raw)
+                vc_val = float(vc_arr.reshape(-1)[0]) if vc_arr.size > 0 else float('nan')
+                if volume_sma_series is not None:
+                    sma_raw = volume_sma_series.iloc[i]
+                    sma_arr = np.asarray(sma_raw)
+                    vol_sma_val = float(sma_arr.reshape(-1)[0]) if sma_arr.size > 0 else float('nan')
+                else:
+                    vol_sma_val = float('nan')
                 if flags.get('volume_ratio'):
                     if np.isnan(vol_sma_val) or vol_sma_val == 0:
                         volume_sma_ratio = 1.0
                     else:
-                        volume_sma_ratio = float(vol_current) / float(vol_sma_val)
+                        volume_sma_ratio = vc_val / vol_sma_val
                 else:
                     volume_sma_ratio = 0.0
                 volume_spike = (1.0 if volume_sma_ratio >= cfg['vol_spike_thr'] else 0.0) if flags.get('volume_spike') else 0.0

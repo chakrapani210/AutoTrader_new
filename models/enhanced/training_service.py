@@ -12,6 +12,7 @@ import pandas as pd
 from sklearn.metrics import accuracy_score
 
 from .manager import EnhancedModelManager, ModelMetadata
+from data import MarketDataProvider
 from config_manager import get_macd_hist_normalization_window  # retained if needed elsewhere
 from .feature_engineering import prepare_training_dataset
 
@@ -19,7 +20,7 @@ from .feature_engineering import prepare_training_dataset
 class ModelTrainingService:
     """Service for training ML models with enhanced features (triple barrier)."""
 
-    def __init__(self, model_manager: EnhancedModelManager, data_provider, *, default_strategy: str = "default"):
+    def __init__(self, model_manager: EnhancedModelManager, data_provider: MarketDataProvider, *, default_strategy: str = "default"):
         self.model_manager = model_manager
         self.data_provider = data_provider
         self.default_strategy = default_strategy

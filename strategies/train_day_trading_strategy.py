@@ -28,48 +28,16 @@ from models.enhanced import (
     attach_market_features_from_provider,
 )
 from models.meta_model_service import MetaModelService
+from data import YFinanceProvider, MarketDataProvider
 
 
 DEFAULT_CONFIG_PATH = os.environ.get("DAY_TRADING_STRATEGY_CONFIG", "day_trading_strategy_config.yaml")
 DEFAULT_STRATEGY = os.environ.get("TRAINING_STRATEGY", "day_trading")
 
 
-class YFinanceProvider:
-    """Minimal Yahoo Finance data provider with interval support.
-
-    Uses yfinance to fetch OHLCV; returns dict[symbol] -> DataFrame with columns including
-    ['timestamp','open','high','low','close','volume'].
-    """
-    def __init__(self, interval: str = "1d"):
-        self.interval = interval
-        try:
-            import yfinance as yf  # type: ignore
-        except Exception as e:
-            raise ImportError("yfinance is required. Install with: pip install yfinance") from e
-        self.yf = yf
-
-    def get_market_data(self, symbols, start_date: dt.datetime, end_date: dt.datetime):
-        data: Dict[str, pd.DataFrame] = {}
-        for sym in symbols:
-            try:
-                df = self.yf.download(sym, start=start_date, end=end_date, interval=self.interval, progress=False)
-                if df is None or df.empty:
-                    data[sym] = pd.DataFrame()
-                    continue
-                df = df.reset_index()
-                # Normalize timestamp column name ('Datetime' for intraday, 'Date' for daily)
-                ts_col = 'Datetime' if 'Datetime' in df.columns else ('Date' if 'Date' in df.columns else None)
-                if ts_col is None:
-                    data[sym] = pd.DataFrame()
-                    continue
-                # Normalize only timestamp; keep OHLCV column names as yfinance provides (uppercase)
-                df = df.rename(columns={ts_col: 'timestamp'})
-                # Only keep required columns; 'Adj Close' may not exist when auto_adjust=True
-                keep = [c for c in ['timestamp', 'Open', 'High', 'Low', 'Close', 'Volume'] if c in df.columns]
-                data[sym] = df[keep].copy()
-            except Exception:
-                data[sym] = pd.DataFrame()
-        return data
+"""
+YFinanceProvider moved to data/yfinance_provider.py
+"""
 
 
 def load_yaml_config(path: str) -> Dict[str, Any]:
@@ -148,7 +116,7 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
     except Exception:
         pass
 
-    data_provider = YFinanceProvider(interval=interval)
+    data_provider: MarketDataProvider = YFinanceProvider(interval=interval)
     manager = EnhancedModelManager(base_path=cfg.get('models_base_path', 'models'))
     trainer = ModelTrainingService(manager, data_provider, default_strategy=strat)
     meta_service = MetaModelService(base_models_dir=cfg.get('models_base_path', 'models'), strategy=strat)
@@ -163,7 +131,7 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
         if sym_df is None or len(sym_df) < 100:
             if interval != '1d':
                 print(f"[FALLBACK] No sufficient intraday data for {symbol}. Retrying with daily interval.")
-                daily_provider = YFinanceProvider(interval='1d')
+                daily_provider: MarketDataProvider = YFinanceProvider(interval='1d')
                 market_data = daily_provider.get_market_data(symbols=[symbol], start_date=start_date, end_date=end_date)
                 sym_df = market_data.get(symbol)
                 used_daily = True
