@@ -21,11 +21,28 @@ symbols:
 algorithm: LightGBM
 training_period_days: 120
 test_split: 0.2
+threshold_metric: f1
+
+# Optional model hyperparameters (applied when algorithm supports them)
+model_params:
+  n_estimators: 600
+  learning_rate: 0.03
+  max_depth: 8
+  num_leaves: 96
+  subsample: 0.8
+  colsample_bytree: 0.7
+  reg_alpha: 0.2
+  reg_lambda: 1.5
+  is_unbalance: true
+  class_weight: balanced
+  min_child_samples: 30
+  min_split_gain: 0.0
+  subsample_freq: 1
 
 tbm:
-  holding_period: 5
-  take_profit_pct: 0.02
-  stop_loss_pct: 0.02
+  holding_period: 12         # allow more time for move to realize
+  take_profit_pct: 0.02      # clearer positive threshold
+  stop_loss_pct: 0.008       # stricter downside
 
 feature_flags:
   include_market_regime: true
@@ -33,38 +50,40 @@ feature_flags:
   include_market_drawdown: true
   include_market_correlation: true
   include_vix_features: true
-  include_credit_spread: true
-  include_adv_change: true
+  include_credit_spread: false
+  include_adv_change: false
   # Feature engineering flags (used by primary model training and live features)
   price_change: true
   sma: true
   ema: true
   macd: true
   bollinger: true
-  crosses: true
+  crosses: false
   volatility: true
   volume_ratio: true
   volume_spike: true
-  obv: true
+  obv: false
   rsi: true
-  price_position: true
+  price_position: false
   atr: true
   vwap: true
-  return_skew: true
-  return_kurtosis: true
+  return_skew: false
+  return_kurtosis: false
 
 market_features:
-  ret_windows: [5, 20, 60]
-  vol_window: 20
-  fast_ma: 50
-  slow_ma: 200
-  drawdown_window: 60
-  corr_window: 60
-  vix_change_windows: [1, 5, 20]
+  # Intraday-focused windows: ~15m, ~1h, ~4h at 5m bars
+  # Include legacy [5,20] to satisfy regime builder expectations
+  ret_windows: [3, 5, 12, 20, 48]
+  vol_window: 48            # session-scale volatility
+  fast_ma: 20               # faster trend
+  slow_ma: 100              # medium trend
+  drawdown_window: 48
+  corr_window: 48
+  vix_change_windows: [1, 3, 12]
   credit_ret_windows: [5, 20]
   adv_change_windows: [5, 20]
   adv_value: adv           # or 'volume'
-  adv_rolling_window: 20
+  adv_rolling_window: 30
   # Optional: override default index tickers for your provider
   tickers:
     SPY: SPY
@@ -82,7 +101,7 @@ data_provider:
   cache_enabled: true
   cache_dir: data_cache
   auto_adjust: true
-  retention_days: 30
+  retention_days: 120
   # Session controls
   prepost: false          # include pre/post-market when fetching
   rth_only: true          # fetch and filter to Regular Trading Hours only

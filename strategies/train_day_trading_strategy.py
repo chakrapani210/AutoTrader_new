@@ -41,7 +41,7 @@ from models.meta_model_service import MetaModelService
 from data import YFinanceProvider, MarketDataProvider, PolygonProvider
 
 
-DEFAULT_CONFIG_PATH = os.environ.get("DAY_TRADING_STRATEGY_CONFIG", "day_trading_strategy_config.yaml")
+DEFAULT_CONFIG_PATH = os.environ.get("DAY_TRADING_STRATEGY_CONFIG", "day_trading_strategy_15m.yaml")
 DEFAULT_STRATEGY = os.environ.get("TRAINING_STRATEGY", "day_trading")
 
 
@@ -85,6 +85,9 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
     # Model params
     algorithm = cfg.get('algorithm', 'LightGBM')
     test_split = float(cfg.get('test_split', 0.2))
+    model_params = cfg.get('model_params', {}) or {}
+    threshold_metric = str(cfg.get('threshold_metric', 'f1'))
+    cv_folds = int(cfg.get('cv_folds', 0) or 0)
     tbm = cfg.get('tbm', {}) or {}
     tbm_holding_period = int(tbm.get('holding_period', 5))
     tbm_take_profit_pct = float(tbm.get('take_profit_pct', 0.02))
@@ -240,6 +243,9 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
                 tbm_take_profit_pct=tbm_take_profit_pct,
                 tbm_stop_loss_pct=tbm_stop_loss_pct,
                 feature_flags=feature_flags,
+                model_params=model_params,
+                threshold_metric=threshold_metric,
+                cv_folds=cv_folds,
                 strategy=strat,
             )
             log.info(f"[DONE] {symbol}: saved at {result['model_path']}")

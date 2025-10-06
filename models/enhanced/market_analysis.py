@@ -41,7 +41,9 @@ def _prep_price_df(df: pd.DataFrame) -> pd.DataFrame:
 	"""
 	_require_columns(df, ["timestamp", "close"], name="price df")
 	out = df.copy()
-	out = out.loc[:, ["timestamp", "close"]].sort_values("timestamp").dropna()
+	# Ensure timestamp is datetime64[ns]
+	out["timestamp"] = pd.to_datetime(out["timestamp"], errors="coerce")
+	out = out.loc[:, ["timestamp", "close"]].sort_values("timestamp").dropna(subset=["timestamp"]) 
 	return out
 
 
@@ -362,8 +364,10 @@ def attach_market_features(
 	regime = build_market_regime(spy_feats, qqq_feats)
 	regime = regime.sort_values("timestamp")
 
-	# Prepare decisions
-	dec = decisions.copy().sort_values("primary_timestamp")
+	# Prepare decisions: ensure datetime for primary_timestamp
+	dec = decisions.copy()
+	dec["primary_timestamp"] = pd.to_datetime(dec["primary_timestamp"], errors="coerce")
+	dec = dec.dropna(subset=["primary_timestamp"]).sort_values("primary_timestamp")
 	dec = pd.merge_asof(
 		dec,
 		regime.rename(columns={"timestamp": "regime_ts"}).sort_values("regime_ts"),
@@ -373,7 +377,8 @@ def attach_market_features(
 	)
 
 	# Map to expected feature names in MetaModelService
-	dec["market_regime_score"] = dec["market_regime_score"].fillna(0.0)
+	# Ensure numeric type and avoid future downcasting warnings
+	dec["market_regime_score"] = pd.to_numeric(dec["market_regime_score"], errors="coerce").fillna(0.0)
 	# Prefer SPY vol, fallback to QQQ
 	dec["recent_volatility"] = (
 		dec.get("vol_spy", pd.Series(index=dec.index))
@@ -487,12 +492,18 @@ def attach_market_features(
 		"drawdown_sector",
 	]:
 		if c in dec.columns:
-			dec[c] = dec[c].fillna(0.0)
+			if dec[c].dtype == "O":
+				dec[c] = pd.to_numeric(dec[c], errors="coerce").fillna(0.0)
+			else:
+				dec[c] = dec[c].fillna(0.0)
 
 	# Fill dynamic optional families
 	for prefix in ["vix_", "credit_spread_ret_", "adv_change_"]:
 		for c in [col for col in dec.columns if isinstance(col, str) and col.startswith(prefix)]:
-			dec[c] = dec[c].fillna(0.0)
+			if dec[c].dtype == "O":
+				dec[c] = pd.to_numeric(dec[c], errors="coerce").fillna(0.0)
+			else:
+				dec[c] = dec[c].fillna(0.0)
 
 	return dec
 

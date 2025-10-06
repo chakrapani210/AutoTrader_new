@@ -48,7 +48,9 @@ def _as_prices_df(df: pd.DataFrame) -> Optional[pd.DataFrame]:
     if 'timestamp' not in out.columns or 'close' not in out.columns:
         return None
     out = out.loc[:, ['timestamp', 'close']].copy()
-    return out.sort_values('timestamp').dropna()
+    # Normalize timestamp dtype to datetime64[ns]
+    out['timestamp'] = pd.to_datetime(out['timestamp'], errors='coerce')
+    return out.dropna(subset=['timestamp']).sort_values('timestamp')
 
 
 # Removed unused helper with incorrect type annotation

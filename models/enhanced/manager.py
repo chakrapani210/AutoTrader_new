@@ -234,6 +234,13 @@ class EnhancedModelManager:
                 colsample_bytree=params.get('colsample_bytree', 0.8),
                 reg_alpha=params.get('reg_alpha', 0.1),
                 reg_lambda=params.get('reg_lambda', 1.0),
+                # Additional useful params for class imbalance and regularization
+                is_unbalance=params.get('is_unbalance', False),
+                scale_pos_weight=params.get('scale_pos_weight', None),
+                class_weight=params.get('class_weight', None),
+                min_child_samples=params.get('min_child_samples', 20),
+                min_split_gain=params.get('min_split_gain', 0.0),
+                subsample_freq=params.get('subsample_freq', 0),
                 random_state=default_params['random_state'],
                 n_jobs=default_params['n_jobs'],
                 verbose=-1

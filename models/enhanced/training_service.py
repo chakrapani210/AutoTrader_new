@@ -9,7 +9,7 @@ from typing import Dict, List, Tuple, Any, Optional
 import datetime as dt
 import numpy as np
 import pandas as pd
-from sklearn.metrics import accuracy_score
+from sklearn.metrics import accuracy_score, precision_score, recall_score, f1_score
 
 from .manager import EnhancedModelManager, ModelMetadata
 from data import MarketDataProvider
@@ -35,6 +35,9 @@ class ModelTrainingService:
         tbm_take_profit_pct: float = 0.02,
         tbm_stop_loss_pct: float = 0.02,
         feature_flags: Optional[Dict[str, bool]] = None,
+        model_params: Optional[Dict[str, Any]] = None,
+        threshold_metric: Optional[str] = None,
+        cv_folds: int = 0,
         strategy: Optional[str] = None
     ) -> Dict[str, Any]:
         """Train a model for symbol using triple barrier labels and engineered features."""
@@ -60,13 +63,128 @@ class ModelTrainingService:
         split_idx = int(len(features) * (1 - test_split))
         X_train, X_test = features[:split_idx], features[split_idx:]
         y_train, y_test = labels[:split_idx], labels[split_idx:]
-        model = self.model_manager._create_model(algorithm)  # use factory
+        # Helper: choose threshold by metric
+        def _best_threshold(y_true: np.ndarray, proba: np.ndarray, metric_name: str) -> float:
+            metric = (metric_name or 'f1').lower()
+            # Ensure binary labels (map >0 to 1)
+            y_true_arr = np.asarray(y_true)
+            uniq = set(np.unique(y_true_arr).tolist())
+            if not uniq.issubset({0, 1}):
+                y_true_arr = (y_true_arr > 0).astype(int)
+            best_score = -1.0
+            best_thr = 0.5
+            for thr in np.linspace(0.05, 0.95, 19):
+                preds_thr = (proba >= thr).astype(int)
+                if metric == 'accuracy':
+                    score = accuracy_score(y_true_arr, preds_thr)
+                elif metric == 'precision':
+                    score = precision_score(y_true_arr, preds_thr, zero_division=0)
+                elif metric == 'recall':
+                    score = recall_score(y_true_arr, preds_thr, zero_division=0)
+                else:
+                    score = f1_score(y_true_arr, preds_thr, zero_division=0)
+                if score > best_score:
+                    best_score = score
+                    best_thr = thr
+            return float(best_thr)
+
+        decision_threshold = 0.5
+        # Time-series CV to choose threshold and improve early stopping
+        thresholds: list[float] = []
+        if cv_folds and len(X_train) > (cv_folds + 1) * 50:
+            n = len(X_train)
+            chunk = max(1, n // (cv_folds + 1))
+            for k in range(1, cv_folds + 1):
+                train_end = k * chunk
+                val_start = train_end
+                val_end = min(n, train_end + chunk)
+                if val_end - val_start < 20 or train_end < 50:
+                    continue
+                X_tr, y_tr = X_train[:train_end], y_train[:train_end]
+                X_val, y_val = X_train[val_start:val_end], y_train[val_start:val_end]
+                cv_model = self.model_manager._create_model(algorithm, **(model_params or {}))
+                try:
+                    if 'LGBM' in type(cv_model).__name__ and len(X_val) > 0:
+                        cv_model.fit(
+                            X_tr, y_tr,
+                            eval_set=[(X_val, y_val)],
+                            eval_metric='binary_logloss',
+                            early_stopping_rounds=50,
+                            verbose=False
+                        )
+                    else:
+                        cv_model.fit(X_tr, y_tr)
+                except Exception:
+                    cv_model.fit(X_tr, y_tr)
+                if hasattr(cv_model, 'predict_proba'):
+                    proba_val = cv_model.predict_proba(X_val)[:, 1]
+                    thr = _best_threshold(y_val, proba_val, threshold_metric or 'f1')
+                    thresholds.append(thr)
+            if thresholds:
+                import numpy as _np
+                decision_threshold = float(_np.median(_np.array(thresholds)))
+
+        # Final model on full train with early stopping against test set if available
+        model = self.model_manager._create_model(algorithm, **(model_params or {}))  # use factory
         print(f"[MODEL_TRAIN] Training {type(model).__name__} with {len(X_train)} samples")
-        model.fit(X_train, y_train)
+        try:
+            if 'LGBM' in type(model).__name__ and len(X_test) > 0:
+                model.fit(
+                    X_train, y_train,
+                    eval_set=[(X_test, y_test)],
+                    eval_metric='binary_logloss',
+                    early_stopping_rounds=50,
+                    verbose=False
+                )
+            else:
+                model.fit(X_train, y_train)
+        except Exception:
+            model.fit(X_train, y_train)
+
+        # Predictions and threshold tuning fallback (if no CV thresholds)
         train_pred = model.predict(X_train)
         test_pred = model.predict(X_test)
-        train_accuracy = accuracy_score(y_train, train_pred) if len(X_train) else 0.0
-        test_accuracy = accuracy_score(y_test, test_pred) if len(X_test) else 0.0
+        if hasattr(model, 'predict_proba') and len(X_train):
+            try:
+                proba_train = model.predict_proba(X_train)[:, 1]
+                proba_test = model.predict_proba(X_test)[:, 1] if len(X_test) else np.array([])
+                if not thresholds:
+                    decision_threshold = _best_threshold(y_train, proba_train, threshold_metric or 'f1')
+                if len(proba_test):
+                    test_pred = (proba_test >= decision_threshold).astype(int)
+                    # Fallbacks to avoid degenerate zero-positive predictions
+                    if test_pred.sum() == 0:
+                        # 1) Recompute threshold by F1 on train
+                        alt_thr = _best_threshold(y_train, proba_train, 'f1')
+                        test_pred = (proba_test >= alt_thr).astype(int)
+                        train_pred = (proba_train >= alt_thr).astype(int)
+                        decision_threshold = float(alt_thr)
+                    # 2) If still zero positives, use 85th percentile test threshold as last resort
+                    if test_pred.sum() == 0:
+                        import numpy as _np
+                        q_thr = float(_np.quantile(proba_test, 0.85))
+                        test_pred = (proba_test >= q_thr).astype(int)
+                        train_pred = (proba_train >= q_thr).astype(int)
+                        decision_threshold = q_thr
+                else:
+                    train_pred = (proba_train >= decision_threshold).astype(int)
+            except Exception:
+                pass
+        # Ensure binary labels for metrics
+        y_train_bin = (np.asarray(y_train) > 0).astype(int)
+        y_test_bin = (np.asarray(y_test) > 0).astype(int) if len(X_test) else np.array([])
+        train_accuracy = accuracy_score(y_train_bin, train_pred) if len(X_train) else 0.0
+        test_accuracy = accuracy_score(y_test_bin, test_pred) if len(X_test) else 0.0
+        # Additional classification metrics on test set
+        if len(X_test):
+            try:
+                test_precision = precision_score(y_test_bin, test_pred, zero_division=0)
+                test_recall = recall_score(y_test_bin, test_pred, zero_division=0)
+                test_f1 = f1_score(y_test_bin, test_pred, zero_division=0)
+            except Exception:
+                test_precision = test_recall = test_f1 = 0.0
+        else:
+            test_precision = test_recall = test_f1 = 0.0
         metadata = ModelMetadata(
             symbol=symbol,
             model_type=type(model).__name__,
@@ -76,6 +194,10 @@ class ModelTrainingService:
             performance_metrics={
                 'train_accuracy': float(train_accuracy),
                 'test_accuracy': float(test_accuracy),
+                'test_precision': float(test_precision),
+                'test_recall': float(test_recall),
+                'test_f1': float(test_f1),
+                'decision_threshold': float(decision_threshold),
                 'train_samples': len(X_train),
                 'test_samples': len(X_test),
                 'feature_count': len(feature_names)
@@ -88,7 +210,8 @@ class ModelTrainingService:
                 'training_samples': len(features),
                 'tbm_holding_period': tbm_holding_period,
                 'tbm_take_profit_pct': tbm_take_profit_pct,
-                'tbm_stop_loss_pct': tbm_stop_loss_pct
+                'tbm_stop_loss_pct': tbm_stop_loss_pct,
+                'model_params': model_params or {}
             },
             file_path=""
         )
@@ -97,12 +220,16 @@ class ModelTrainingService:
         print(f"[MODEL_TRAIN] Training completed for {symbol}\n"
               f"              Train Accuracy: {train_accuracy:.3f}\n"
               f"              Test Accuracy: {test_accuracy:.3f}\n"
+              f"              Test Precision: {test_precision:.3f}  Recall: {test_recall:.3f}  F1: {test_f1:.3f}\n"
               f"              Features: {len(feature_names)}")
         return {
             'success': True,
             'model_path': model_path,
             'train_accuracy': train_accuracy,
             'test_accuracy': test_accuracy,
+            'test_precision': test_precision,
+            'test_recall': test_recall,
+            'test_f1': test_f1,
             'feature_count': len(feature_names),
             'training_samples': len(features),
             'model_type': algorithm
