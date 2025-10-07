@@ -4,8 +4,22 @@ This stub provides sensible defaults and keeps runtime self-contained.
 If you have a real config system, replace these with actual lookups.
 """
 from __future__ import annotations
-from typing import Dict, List
+from typing import Dict, List, Optional, Any
 import os
+
+# Optional: runtime config loaded from strategy YAML
+_RUNTIME_CFG: Optional[Dict[str, Any]] = None
+
+def set_runtime_config(cfg: Optional[Dict[str, Any]]) -> None:
+    global _RUNTIME_CFG
+    _RUNTIME_CFG = cfg or {}
+
+def _get_meta_cfg() -> Dict[str, Any]:
+    if isinstance(_RUNTIME_CFG, dict):
+        meta = _RUNTIME_CFG.get('meta', {}) or {}
+        # Backward-compat: allow nested under 'models' or similar keys if ever added
+        return dict(meta)
+    return {}
 
 
 def _get_env_float(name: str, default: float) -> float:
@@ -108,27 +122,64 @@ def get_feature_flags() -> Dict[str, bool]:
 
 # ----- Meta model toggles and parameters -----
 def is_meta_enabled() -> bool:
+    meta = _get_meta_cfg()
+    if 'enabled' in meta:
+        try:
+            return bool(meta.get('enabled'))
+        except Exception:
+            pass
     return _get_env_bool("META_ENABLED", True)
 
 
 def get_meta_mode() -> str:
     # e.g., "filter" or "sizing"; consumer decides behavior
+    meta = _get_meta_cfg()
+    if 'mode' in meta and isinstance(meta['mode'], str):
+        return meta['mode']
     return os.environ.get("META_MODE", "filter")
 
 
 def get_meta_probability_threshold() -> float:
+    meta = _get_meta_cfg()
+    if 'probability_threshold' in meta:
+        try:
+            return float(meta['probability_threshold'])
+        except Exception:
+            pass
     return _get_env_float("META_PROB_THRESHOLD", 0.5)
 
 
 def get_meta_min_events() -> int:
+    meta = _get_meta_cfg()
+    if 'min_events' in meta:
+        try:
+            return int(meta['min_events'])
+        except Exception:
+            pass
     return _get_env_int("META_MIN_EVENTS", 50)
 
 
 def get_meta_retrain_days() -> int:
+    meta = _get_meta_cfg()
+    if 'retrain_days' in meta:
+        try:
+            return int(meta['retrain_days'])
+        except Exception:
+            pass
     return _get_env_int("META_RETRAIN_DAYS", 7)
 
 
 def get_meta_sizing_bounds() -> Dict[str, float]:
+    meta = _get_meta_cfg()
+    if isinstance(meta.get('sizing_bounds'), dict):
+        sb = meta['sizing_bounds']
+        try:
+            return {
+                'min_scale': float(sb.get('min_scale', _get_env_float("META_MIN_SCALE", 0.5))),
+                'max_scale': float(sb.get('max_scale', _get_env_float("META_MAX_SCALE", 1.5))),
+            }
+        except Exception:
+            pass
     return {
         'min_scale': _get_env_float("META_MIN_SCALE", 0.5),
         'max_scale': _get_env_float("META_MAX_SCALE", 1.5),
@@ -136,12 +187,18 @@ def get_meta_sizing_bounds() -> Dict[str, float]:
 
 
 def get_meta_primary_conf_req() -> float:
+    meta = _get_meta_cfg()
+    if 'primary_conf_req' in meta:
+        try:
+            return float(meta['primary_conf_req'])
+        except Exception:
+            pass
     return _get_env_float("META_PRIMARY_CONF_REQ", 0.0)
 
 
 def get_meta_feature_config() -> Dict[str, bool]:
     # Centralized feature flags used by MetaModelService.build_meta_features
-    return {
+    defaults = {
         'include_primary_confidence': _get_env_bool("META_F_PRIMARY_CONF", True),
         'include_strength': _get_env_bool("META_F_STRENGTH", True),
         'include_indicator_agreement': _get_env_bool("META_F_INDICATOR_AGREE", False),
@@ -154,7 +211,21 @@ def get_meta_feature_config() -> Dict[str, bool]:
         'include_adv_change': _get_env_bool("META_F_ADV", True),
         'include_time_features': _get_env_bool("META_F_TIME", True),
     }
+    meta = _get_meta_cfg()
+    flags = meta.get('feature_flags') if isinstance(meta.get('feature_flags'), dict) else None
+    if flags:
+        merged = dict(defaults)
+        for k, v in flags.items():
+            try:
+                merged[str(k)] = bool(v)
+            except Exception:
+                pass
+        return merged
+    return defaults
 
 
 def get_meta_model_subdir() -> str:
+    meta = _get_meta_cfg()
+    if isinstance(meta.get('model_subdir'), str):
+        return meta['model_subdir']
     return os.environ.get("META_MODEL_SUBDIR", "meta_models")

@@ -1,5 +1,5 @@
 strategy: day_trading
-models_base_path: models
+models_base_path: training
 interval: 15m
 symbols:
   - TSLA
@@ -11,6 +11,30 @@ training_period_days: 240
 test_split: 0.2
 threshold_metric: f1
 cv_folds: 3
+
+# Meta-model configuration (YAML-driven; env vars still override)
+meta:
+  enabled: true
+  mode: sizing            # 'filter' or 'sizing'
+  probability_threshold: 0.5
+  primary_conf_req: 0.0
+  min_events: 50
+  retrain_days: 7
+  sizing_bounds:
+    min_scale: 0.5
+    max_scale: 1.5
+  feature_flags:
+    include_primary_confidence: true
+    include_strength: true
+    include_indicator_agreement: false
+    include_volatility_features: true
+    include_market_drawdown: true
+    include_market_regime: true
+    include_market_correlation: true
+    include_vix_features: true
+    include_credit_spread: false
+    include_adv_change: false
+    include_time_features: true
 
 # Optional model hyperparameters (applied when algorithm supports them)
 model_params:
@@ -30,8 +54,8 @@ model_params:
 
 tbm:
   holding_period: 4          # ~1 hour horizon at 15m bars
-  take_profit_pct: 0.02
-  stop_loss_pct: 0.008
+  take_profit_pct: 2
+  stop_loss_pct: .5
 
 feature_flags:
   include_market_regime: true
@@ -47,7 +71,7 @@ feature_flags:
   ema: true
   macd: true
   bollinger: true
-  crosses: false
+  crosses: true
   volatility: true
   volume_ratio: true
   volume_spike: true

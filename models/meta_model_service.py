@@ -41,7 +41,7 @@ class MetaModelMetadata:
     performance: Dict[str, float]
 
 class MetaModelService:
-    def __init__(self, base_models_dir: str = "models", strategy: Optional[str] = None):
+    def __init__(self, base_models_dir: str = "training", strategy: Optional[str] = None):
         self.base_dir = base_models_dir
         self.strategy = strategy
         # Place meta models under models/<strategy>/meta_models if strategy provided; fallback to legacy path otherwise

@@ -1,5 +1,5 @@
 strategy: day_trading
-models_base_path: models
+models_base_path: training
 interval: 5m
 symbols:
   #- AAPL
@@ -17,6 +17,30 @@ symbols:
   - SCO
   #- TQQQ
   #- SQQQ
+
+# Meta-model configuration (moved from env to YAML; env still overrides if set)
+meta:
+  enabled: true           # toggle meta on/off
+  mode: filter            # 'filter' to gate entries, 'sizing' to scale quantity
+  probability_threshold: 0.5   # used in filter mode
+  primary_conf_req: 0.0        # minimum primary proba to consider meta
+  min_events: 50               # minimum decisions to train meta
+  retrain_days: 7              # retrain cadence in days
+  sizing_bounds:               # only used in 'sizing' mode
+    min_scale: 0.5
+    max_scale: 1.5
+  feature_flags:               # meta feature toggles
+    include_primary_confidence: true
+    include_strength: true
+    include_indicator_agreement: false
+    include_volatility_features: true
+    include_market_drawdown: true
+    include_market_regime: true
+    include_market_correlation: true
+    include_vix_features: true
+    include_credit_spread: false
+    include_adv_change: false
+    include_time_features: true
 
 algorithm: LightGBM
 training_period_days: 120

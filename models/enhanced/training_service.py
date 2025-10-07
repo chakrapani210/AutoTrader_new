@@ -60,6 +60,8 @@ class ModelTrainingService:
         )
         if len(features) == 0:
             raise ValueError("No features generated (possibly insufficient lookback)")
+        # Standardize labels to binary 0/1 for all classifiers (XGBoost requires 0/1)
+        labels = (np.asarray(labels) > 0).astype(int)
         split_idx = int(len(features) * (1 - test_split))
         X_train, X_test = features[:split_idx], features[split_idx:]
         y_train, y_test = labels[:split_idx], labels[split_idx:]

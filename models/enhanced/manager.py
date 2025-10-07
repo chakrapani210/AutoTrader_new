@@ -70,7 +70,7 @@ class PredictionResult:
     prediction_metadata: Dict[str, Any]
 
 class EnhancedModelManager:
-    def __init__(self, base_path: str = "models"):
+    def __init__(self, base_path: str = "training"):
         self.base_path = base_path
         # Default (legacy) directories; strategy-specific directories will be used in save/load
         self.models_dir = os.path.join(base_path, "models")
@@ -137,7 +137,8 @@ class EnhancedModelManager:
                 training_period=(dt.datetime.fromisoformat(meta_dict['training_period'][0]),
                                  dt.datetime.fromisoformat(meta_dict['training_period'][1])) if meta_dict.get('training_period') else (dt.datetime.now(), dt.datetime.now()),
                 config_snapshot=meta_dict.get('config_snapshot', {}),
-                file_path=meta_dict.get('file_path', model_path),
+                # Always reflect the actual on-disk location in case artifacts were moved
+                file_path=model_path,
                 status=ModelStatus.TRAINED
             )
         else:

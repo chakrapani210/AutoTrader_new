@@ -38,11 +38,12 @@ from models.enhanced import (
     attach_market_features_from_provider,
 )
 from models.meta_model_service import MetaModelService
+from config_manager import set_runtime_config
 from data import YFinanceProvider, MarketDataProvider, PolygonProvider
 
 
-DEFAULT_CONFIG_PATH = os.environ.get("DAY_TRADING_STRATEGY_CONFIG", "day_trading_strategy_15m.yaml")
-DEFAULT_STRATEGY = os.environ.get("TRAINING_STRATEGY", "day_trading")
+DEFAULT_CONFIG_PATH = "day_trading_strategy_15m.yaml"
+DEFAULT_STRATEGY = "day_trading"
 
 
 """
@@ -68,6 +69,11 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
     cfg_path = config_path or DEFAULT_CONFIG_PATH
     strat = strategy or DEFAULT_STRATEGY
     cfg = load_yaml_config(cfg_path)
+    # Make config globally available to meta configuration getters
+    try:
+        set_runtime_config(cfg)
+    except Exception:
+        pass
 
     symbols = cfg.get('symbols', [])
     if not symbols:
@@ -176,9 +182,11 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
             session_start=session_start,
             session_end=session_end,
         )
-    manager = EnhancedModelManager(base_path=cfg.get('models_base_path', 'models'))
+    # Use provided/default strategy name for model storage
+    strat = strat
+    manager = EnhancedModelManager(base_path=cfg.get('models_base_path', 'training'))
     trainer = ModelTrainingService(manager, data_provider, default_strategy=strat)
-    meta_service = MetaModelService(base_models_dir=cfg.get('models_base_path', 'models'), strategy=strat)
+    meta_service = MetaModelService(base_models_dir=cfg.get('models_base_path', 'training'), strategy=strat)
     log.info(f"Training {strat} for {len(symbols)} symbols: {symbols}")
 
     summaries = []

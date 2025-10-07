@@ -1,0 +1,9 @@
+# Ignore training artifacts and caches
+training/
+data_cache/
+reports/backtests/
+__pycache__/
+.venv/
+.pytest_cache/
+.DS_Store
+*.log
