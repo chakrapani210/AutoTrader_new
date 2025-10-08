@@ -204,7 +204,15 @@ class MetaModelService:
             label = row.get('outcome_label')
             if label is None:
                 continue
-            feat['label'] = int(label)
+            # Ensure binary 0/1 label (TBM may produce -1/0/1)
+            try:
+                lv = int(label)
+            except Exception:
+                try:
+                    lv = int(float(label))
+                except Exception:
+                    lv = 0
+            feat['label'] = 1 if lv > 0 else 0
             rows.append(feat)
         if not rows:
             return pd.DataFrame(), pd.Series(dtype=int), []

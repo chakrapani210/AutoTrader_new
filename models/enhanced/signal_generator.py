@@ -58,7 +58,8 @@ class MLSignalGenerator(SignalGenerator):
                 features = self._calculate_features(window_data)
                 if features is None:
                     continue
-                pred_result = self.model_manager.predict(self.symbol, features.reshape(1, -1))  # type: ignore
+                # Use default strategy context when invoking manager.predict
+                pred_result = self.model_manager.predict(self.symbol, features.reshape(1, -1), strategy="default")  # type: ignore
                 pred = int(pred_result.predictions[0])
                 confidence = pred_result.confidence_scores[0] if pred_result.confidence_scores else float(pred_result.confidence)
                 if pred != 0 and confidence >= self.confidence_threshold:

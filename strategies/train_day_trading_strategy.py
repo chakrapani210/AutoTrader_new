@@ -283,15 +283,51 @@ def train_model(config_path: Optional[str] = None, strategy: Optional[str] = Non
             lookback = (L - 1 - tbm_holding_period) - N
             idx_start = int(max(0, lookback))
             sample_ts = pd.to_datetime(sym_df['timestamp']).iloc[idx_start: idx_start + N].reset_index(drop=True)
-            # Load trained primary model for probabilities
-            model, metadata = manager.load_model(strat, symbol)
+            # Load trained primary model for probabilities (explicit algorithm)
+            model, metadata = manager.load_model(strat, symbol, algorithm=algorithm)
             import numpy as np
-            try:
-                proba = model.predict_proba(X)[:, 1]
-            except Exception:
-                # Fallback: use predictions as pseudo-confidence
-                preds_raw = model.predict(X)
-                proba = preds_raw.astype(float)
+            # Support ARErlmForecaster which expects a DataFrame with a 'target' column
+            is_ar_erlm = 'ARErlmForecaster' in type(model).__name__
+            if is_ar_erlm:
+                import pandas as _pd
+                # Build target slice aligned to features (inline close extractor)
+                def _inline_close(df: pd.DataFrame) -> pd.Series:
+                    candidates = []
+                    for name in ['close', 'Close', 'Adj Close']:
+                        if name in df.columns:
+                            candidates.append(name)
+                    if not candidates:
+                        candidates = [c for c in df.columns if str(c).lower() not in ('timestamp','date','datetime')]
+                    if not candidates:
+                        return pd.Series(dtype=float)
+                    s = df[candidates[0]]
+                    if isinstance(s, pd.DataFrame):
+                        s = s.iloc[:, 0]
+                    import numpy as _np
+                    arr = _np.asarray(s)
+                    if arr.ndim > 1:
+                        arr = arr.reshape(-1)
+                    return pd.Series(arr)
+                close_series = _inline_close(sym_df).reset_index(drop=True)
+                target_slice = close_series.iloc[idx_start: idx_start + N].reset_index(drop=True)
+                # Build DataFrame with same feature names used in training
+                feat_names = metadata.feature_names or [f'f{k}' for k in range(X.shape[1])]
+                feats_df = _pd.DataFrame(X, columns=list(feat_names))
+                df_all = feats_df.copy()
+                df_all.insert(0, 'target', target_slice.values)
+                try:
+                    p = model.predict_proba(df_all)
+                    proba = p if p.ndim == 1 else p[:, 1]
+                except Exception:
+                    preds_raw = model.predict(df_all)
+                    proba = preds_raw.astype(float)
+            else:
+                try:
+                    proba = model.predict_proba(X)[:, 1]
+                except Exception:
+                    # Fallback: use predictions as pseudo-confidence
+                    preds_raw = model.predict(X)
+                    proba = preds_raw.astype(float)
             import numpy as _np
             preds = (proba >= 0.5).astype(int)
             # If no positive predictions, fallback to top-confidence selection for meta

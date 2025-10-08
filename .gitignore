@@ -1,6 +1,4 @@
 # Ignore training artifacts and caches
-training/
-data_cache/
 reports/backtests/
 __pycache__/
 .venv/

@@ -35,6 +35,55 @@ except Exception as e:
     print("[BACKTEST] backtesting.py not installed. Install with: pip install backtesting plotly")
     raise
 
+# Local indicator implementations to ensure compatibility across versions
+def SMA(series, period: int):
+    try:
+        s = pd.Series(np.asarray(series, dtype=float))
+        return s.rolling(int(period)).mean().values
+    except Exception:
+        arr = np.asarray(series, dtype=float)
+        n = int(period)
+        out = np.full_like(arr, np.nan, dtype=float)
+        if n > 0 and len(arr) >= n:
+            csum = np.cumsum(np.insert(arr, 0, 0.0))
+            vr = (csum[n:] - csum[:-n]) / n
+            out[n-1:] = vr
+        return out
+
+def EMA(series, period: int):
+    try:
+        s = pd.Series(np.asarray(series, dtype=float))
+        return s.ewm(span=int(period), adjust=False).mean().values
+    except Exception:
+        arr = np.asarray(series, dtype=float)
+        n = int(period)
+        out = np.full_like(arr, np.nan, dtype=float)
+        if n <= 1:
+            return arr
+        alpha = 2.0 / (n + 1)
+        ema = None
+        for i, x in enumerate(arr):
+            if np.isnan(x):
+                out[i] = np.nan
+                continue
+            if ema is None:
+                ema = x
+            else:
+                ema = alpha * x + (1 - alpha) * ema
+            out[i] = ema
+        return out
+
+def RSI(series, period: int = 14):
+    arr = pd.Series(np.asarray(series, dtype=float))
+    delta = arr.diff()
+    gain = delta.clip(lower=0)
+    loss = -delta.clip(upper=0)
+    avg_gain = gain.ewm(alpha=1/period, adjust=False).mean()
+    avg_loss = loss.ewm(alpha=1/period, adjust=False).mean()
+    rs = avg_gain / (avg_loss.replace(0, np.nan))
+    rsi = 100 - (100 / (1 + rs))
+    return rsi.values
+
 
 def load_yaml(path: str) -> dict:
     with open(path, 'r') as f:
@@ -85,48 +134,111 @@ def build_provider(cfg: dict, interval: str) -> MarketDataProvider:
     )
 
 
-def make_prediction_series(model_manager: EnhancedModelManager, strategy: str, symbol: str, ohlcv: pd.DataFrame, flags: dict, window: int = 50) -> pd.DataFrame:
+def make_prediction_series(model_manager: EnhancedModelManager, strategy: str, symbol: str, ohlcv: pd.DataFrame, flags: dict, window: int = 120, algorithm: str | None = None) -> pd.DataFrame:
     """Return a DataFrame with index aligned to ohlcv.index and columns:
     - proba_long: P(y>0) if model supports predict_proba; else scaled prediction
     - pred_label: raw predicted label (if available)
     """
-    # Load latest model
-    model, metadata = model_manager.load_model(strategy, symbol)
+    # Load latest model (optionally filter by algorithm)
+    if algorithm:
+        model, metadata = model_manager.load_model(strategy, symbol, algorithm=algorithm)
+    else:
+        model, metadata = model_manager.load_model(strategy, symbol)
     # We'll compute features rolling; align to index
     proba = np.full(len(ohlcv), np.nan, dtype=float)
     pred_label = np.full(len(ohlcv), np.nan, dtype=float)
     # Ensure needed columns exist for features
     df = ohlcv.copy()
     # Use calculation utility which aligns with training feature order
+    vec_none = 0
+    pred_errors = 0
+    made_preds = 0
     for i in range(window, len(df)):
         window_df = df.iloc[i - window:i + 1]
         vec = calculate_live_feature_vector(window_df, target_length=len(metadata.feature_names) if metadata.feature_names else None, flags=flags)
         if vec is None:
+            vec_none += 1
+            continue
+        # Sanitize feature vector to avoid NaNs/Infs propagating into predictions
+        try:
+            vec = np.asarray(vec, dtype=float)
+            vec = np.nan_to_num(vec, nan=0.0, posinf=0.0, neginf=0.0)
+        except Exception:
+            pred_errors += 1
             continue
         try:
-            if hasattr(model, 'predict_proba'):
-                p = model.predict_proba(vec.reshape(1, -1))
-                # If multiclass, assume last column corresponds to positive class (>0)
-                if p.shape[1] == 2:
-                    proba[i] = float(p[0, 1])
-                else:
-                    # Map classes; try to find class index for label 1
-                    classes = getattr(model, 'classes_', None)
-                    idx = None
-                    if classes is not None:
-                        for j, c in enumerate(classes):
-                            if c == 1 or c == '1' or c == True:
-                                idx = j; break
-                    idx = idx if idx is not None else int(p.shape[1] - 1)
-                    proba[i] = float(p[0, idx])
+            import pandas as _pd
+            # Detect ARErlmForecaster by class name
+            is_ar_erlm = 'ARErlmForecaster' in type(model).__name__
+            if is_ar_erlm:
+                # Build one-row DataFrame with required 'target' and named features
+                # Target: use latest Close price
+                try:
+                    close_val = float(window_df['Close'].iloc[-1])
+                except Exception:
+                    # fallback to any available price-like column
+                    close_val = float(df.iloc[i]['Close']) if 'Close' in df.columns else float(df.iloc[i, 0])
+                # Use metadata feature_names to map values; fill any missing with 0.0
+                feats = metadata.feature_names or [f'f{k}' for k in range(len(vec))]
+                row_vals = {}
+                for j, name in enumerate(feats):
+                    if j < len(vec):
+                        v = float(vec[j])
+                        if not np.isfinite(v):
+                            v = 0.0
+                        row_vals[name] = v
+                    else:
+                        row_vals[name] = 0.0
+                # Construct DataFrame with exact column order: target + feats
+                cols = ['target'] + list(feats)
+                df_row = _pd.DataFrame([[close_val] + [row_vals[n] for n in feats]], columns=cols)
+                p = model.predict_proba(df_row)
+                proba[i] = float(p[0]) if np.ndim(p) == 1 else float(p[0, -1])
+                yhat = model.predict(df_row)
+                pred_label[i] = float(yhat[0])
             else:
-                yhat = model.predict(vec.reshape(1, -1))
-                proba[i] = float(np.clip((float(yhat[0]) + 1) / 2.0, 0, 1))  # map -1..1 -> 0..1
-            ypred = model.predict(vec.reshape(1, -1))
-            pred_label[i] = float(ypred[0])
+                # Build a DataFrame with feature names for models that expect them (e.g., LightGBM)
+                df_input = None
+                try:
+                    if metadata.feature_names and len(metadata.feature_names) == len(vec):
+                        df_input = _pd.DataFrame([vec], columns=metadata.feature_names)
+                except Exception:
+                    df_input = None
+                use_df = df_input is not None and ('LGBM' in type(model).__name__ or hasattr(model, 'feature_name_'))
+                inp = df_input if use_df else vec.reshape(1, -1)
+                if hasattr(model, 'predict_proba'):
+                    p = model.predict_proba(inp)
+                    if isinstance(p, (list, tuple)):
+                        p = np.asarray(p)
+                    if p.ndim == 1:
+                        proba[i] = float(p[0])
+                    else:
+                        if p.shape[1] == 2:
+                            proba[i] = float(p[0, 1])
+                        else:
+                            classes = getattr(model, 'classes_', None)
+                            idx = None
+                            if classes is not None:
+                                for j, c in enumerate(classes):
+                                    if c == 1 or c == '1' or c == True:
+                                        idx = j; break
+                            idx = idx if idx is not None else int(p.shape[1] - 1)
+                            proba[i] = float(p[0, idx])
+                else:
+                    yhat = model.predict(inp)
+                    proba[i] = float(np.clip((float(yhat[0]) + 1) / 2.0, 0, 1))
+                ypred = model.predict(inp)
+                pred_label[i] = float(ypred[0])
         except Exception:
+            pred_errors += 1
             continue
     out = pd.DataFrame({'proba_long': proba, 'pred_label': pred_label}, index=ohlcv.index)
+    try:
+        non_nan = int(np.sum(np.isfinite(out['proba_long'].values)))
+        total = int(len(out))
+        print(f"[BACKTEST] Prediction summary [{symbol}]: proba count={non_nan}/{total}, vec_none={vec_none}, pred_errors={pred_errors}, window={window}")
+    except Exception:
+        pass
     return out
 
 
@@ -150,6 +262,34 @@ class ModelStrategy(Strategy):
                 return np.full(len(self.data), np.nan)
             return type(self).preds['proba_long'].values
         self.proba_long = self.I(_proba_vector)
+
+        # Binary signal for visibility (1 when proba >= threshold, else 0)
+        def _signal_vector():
+            vals = _proba_vector()
+            try:
+                thr = float(self.threshold)
+            except Exception:
+                thr = 0.5
+            arr = np.zeros_like(vals, dtype=float)
+            nan_mask = np.isnan(vals)
+            arr[~nan_mask] = (vals[~nan_mask] >= thr).astype(float)
+            arr[nan_mask] = np.nan
+            return arr
+        self.signal_line = self.I(_signal_vector)
+
+        # Add common technical indicators for the report (optional)
+        try:
+            self.sma_fast = self.I(SMA, self.data.Close, 10)
+            self.sma_slow = self.I(SMA, self.data.Close, 20)
+            self.ema_fast = self.I(EMA, self.data.Close, 12)
+            self.ema_slow = self.I(EMA, self.data.Close, 26)
+            self.rsi_14 = self.I(RSI, self.data.Close, 14)
+            def _vol():
+                return np.array(self.data.Volume)
+            self.volume = self.I(_vol)
+        except Exception:
+            # Indicators are optional; continue if unavailable
+            pass
 
     def next(self):
         i = len(self.data) - 1
@@ -256,7 +396,18 @@ def run_one(symbol: str, cfg_path: str, strategy_name: str, start: str, end: str
             df = df.dropna().sort_index()
     # Build prediction series
     manager = EnhancedModelManager(base_path=cfg.get('models_base_path', 'training'))
-    preds = make_prediction_series(manager, strategy_name, symbol, df, feature_flags, window=50)
+    # Determine algorithm from config if present
+    algo = cfg.get('algorithm') if isinstance(cfg, dict) else None
+    preds = make_prediction_series(manager, strategy_name, symbol, df, feature_flags, window=50, algorithm=algo)
+    # Export predictions for transparency/debugging
+    try:
+        os.makedirs(report_dir, exist_ok=True)
+        ts_preds = dt.datetime.now().strftime('%Y%m%d_%H%M%S')
+        preds_path = os.path.join(report_dir, f"{strategy_name}_{symbol}_{interval}_{ts_preds}_preds.csv")
+        preds.to_csv(preds_path, index=True)
+        print(f"[BACKTEST] Predictions exported: {preds_path}")
+    except Exception:
+        pass
     # Backtesting
     bt = Backtest(df, ModelStrategy, cash=float(cash), commission=float(commission), exclusive_orders=True)
     # Inject prediction series and meta service via class attributes
